@@ -9,7 +9,7 @@ platform supplying its own USB or file access.
 
 ## Status
 
-Steps 0 to 2 of the port: the file format, offline editing, and the live protocol.
+Steps 0 to 3 of the port: the file format, offline editing, the live protocol, and an Android and macOS app.
 
 | Part | State |
 |---|---|
@@ -32,6 +32,9 @@ played on an FM3.
 ```
 crates/fractal-gen3       the library (no dependencies; optional `serde` feature)
 crates/fractal-gen3-cli   `fg3`, a command-line tool, including USB access to a unit
+crates/fractal-gen3-ffi   Kotlin (and Swift) bindings, generated with UniFFI
+crates/uniffi-bindgen     the binding generator
+apps/                     FM3 Remote, a Compose Multiplatform app for Android and desktop
 tools/gen-tables.mjs      regenerates src/tables.rs from the TypeScript tables
 tools/parity.mjs          compares this crate with the TypeScript decoder on real files
 ```
@@ -92,6 +95,30 @@ the type, is live id 6; stored column 2, the time, is live id 8).
 `device` uses `std::time::Instant`, which does not exist on
 `wasm32-unknown-unknown`; in a browser, drive `protocol` from an async
 WebSerial transport instead.
+
+## FM3 Remote (apps/)
+
+A Kotlin Multiplatform app on top of the Rust library. One screen, shared by
+Android and desktop: the current preset and scene, a bank of 16 slots (tap to
+load, export to a file), and writing a `.syx` file after a confirmation that
+shows what the destination slot holds.
+
+| Module | Holds |
+|---|---|
+| `shared` | state, UI, and the generated bindings (`commonMain`); Android USB host access and file picker (`androidMain`); serial port and file dialogs (`desktopMain`) |
+| `androidApp` | the activity; the Gradle build runs `cargo ndk` for arm64-v8a and x86_64 |
+| `desktopApp` | the window; the Gradle build places the Rust library for this machine where JNA finds it |
+
+Both targets run on a JVM, so the bindings (Kotlin over JNA) live in
+`commonMain`. On Android the app reaches the unit through the USB host API
+(`UsbSerialTransport`, a CDC serial port); on desktop the Rust library opens the
+serial port itself (`Fm3.openSerial`, feature `serial` of `fractal-gen3`).
+
+```sh
+cd apps
+./gradlew :desktopApp:run                # needs cargo; uses the unit plugged into this machine
+./gradlew :androidApp:assembleDebug      # needs cargo-ndk and the Android NDK
+```
 
 ## Tests
 

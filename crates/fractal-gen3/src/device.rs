@@ -28,6 +28,16 @@ pub trait Transport {
     fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize>;
 }
 
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        (**self).send(bytes)
+    }
+
+    fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+        (**self).recv(buf, timeout)
+    }
+}
+
 #[derive(Debug)]
 pub enum DeviceError {
     Io(std::io::Error),
@@ -264,6 +274,22 @@ impl<T: Transport> Device<T> {
                 _ => Step::Continue,
             })
         })
+    }
+
+    /// The name of a stored preset.
+    pub fn preset_name(&mut self, slot: u16) -> Result<String, DeviceError> {
+        let req = protocol::get_preset_name(self.model, slot);
+        self.exchange(
+            &req,
+            Some(protocol::FUNC_PATCH_NAME),
+            "the preset name",
+            |_, msg| {
+                Ok(match msg {
+                    Message::PatchName { slot: s, name } if *s == slot => Step::Done(name.clone()),
+                    _ => Step::Continue,
+                })
+            },
+        )
     }
 
     /// The current preset's slot and name.

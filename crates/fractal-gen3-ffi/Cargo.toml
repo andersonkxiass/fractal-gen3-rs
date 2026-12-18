@@ -1,0 +1,21 @@
+[package]
+name = "fractal-gen3-ffi"
+description = "Kotlin and Swift bindings for fractal-gen3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "fractal_gen3_ffi"
+
+[dependencies]
+fractal-gen3 = { path = "../fractal-gen3", features = ["serde"] }
+serde_json = "1"
+uniffi = "0.33"
+
+# Android reaches the unit through the app's USB host connection instead.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+fractal-gen3 = { path = "../fractal-gen3", features = ["serde", "serial"] }

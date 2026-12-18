@@ -16,6 +16,8 @@ pub mod container;
 pub mod device;
 mod error;
 pub mod protocol;
+#[cfg(feature = "serial")]
+pub mod serial;
 mod tables;
 
 pub use author::{EditError, Preset, TransplantReport};

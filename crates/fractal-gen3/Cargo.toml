@@ -9,6 +9,9 @@ rust-version.workspace = true
 [features]
 default = []
 serde = ["dep:serde"]
+# A Transport over a USB serial port (desktop systems).
+serial = ["dep:serialport"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
+serialport = { version = "4", default-features = false, optional = true }

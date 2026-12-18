@@ -3,14 +3,16 @@
 use std::time::Duration;
 
 use fractal_gen3::body::MODEL_FM3;
-use fractal_gen3::device::{Device, Transport};
+use fractal_gen3::device::Device;
 use fractal_gen3::protocol::effect_id;
+use fractal_gen3::serial::SerialTransport;
 use fractal_gen3::{DecodedPreset, PresetDump};
 use serde_json::{Value, json};
 
 pub const USAGE: &str = "\
 device commands (PORT is a serial device path, or `auto`):
   fg3 device PORT info                      current preset and scene
+  fg3 device PORT names FIRST LAST          names of stored presets
   fg3 device PORT export SLOT OUT.syx       save a stored preset to a file
   fg3 device PORT send FILE.syx             write a file where its header points
   fg3 device PORT switch SLOT               load a stored preset
@@ -26,59 +28,16 @@ device commands (PORT is a serial device path, or `auto`):
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// A serial port. With `FG3_TRACE` set, traffic is printed to stderr.
-struct Serial(Box<dyn serialport::SerialPort>, bool);
-
-fn trace(dir: &str, bytes: &[u8]) {
-    let hex: Vec<String> = bytes.iter().take(24).map(|b| format!("{b:02x}")).collect();
-    let more = if bytes.len() > 24 {
-        format!(" ... ({} bytes)", bytes.len())
-    } else {
-        String::new()
-    };
-    eprintln!("{dir} {}{more}", hex.join(" "));
-}
-
-impl Transport for Serial {
-    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        if self.1 {
-            trace(">>", bytes);
-        }
-        self.0.write_all(bytes)?;
-        self.0.flush()
-    }
-
-    fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
-        self.0.set_timeout(timeout.max(Duration::from_millis(1)))?;
-        match self.0.read(buf) {
-            Ok(n) => {
-                if self.1 && n > 0 {
-                    trace("<<", &buf[..n]);
-                }
-                Ok(n)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(0),
-            Err(e) => Err(e),
-        }
-    }
-}
-
-fn open(port: &str) -> Res<Device<Serial>> {
-    let path = if port == "auto" {
-        serialport::available_ports()?
+fn open(port: &str) -> Res<Device<SerialTransport>> {
+    let path = match port {
+        "auto" => fractal_gen3::serial::unit_ports()?
             .into_iter()
-            .map(|p| p.port_name)
-            .find(|p| p.contains("usbmodem") || p.contains("ttyACM"))
-            .ok_or("no USB serial device found")?
-    } else {
-        port.to_string()
+            .next()
+            .ok_or("no USB serial device found")?,
+        p => p.to_string(),
     };
-    let sp = serialport::new(&path, 115_200)
-        .timeout(Duration::from_millis(50))
-        .open()?;
-    Ok(Device::new(
-        Serial(sp, std::env::var_os("FG3_TRACE").is_some()),
-        MODEL_FM3,
-    ))
+    let t = SerialTransport::open(&path)?.with_trace(std::env::var_os("FG3_TRACE").is_some());
+    Ok(Device::new(t, MODEL_FM3))
 }
 
 /// A block family name, optionally with an instance: "Delay" or "Delay2".
@@ -105,6 +64,14 @@ pub fn run(port: &str, args: &[String]) -> Res<Value> {
         ["info"] => {
             let (slot, name) = d.current_preset()?;
             json!({ "slot": slot, "name": name, "scene": d.scene()? })
+        }
+        ["names", first, last] => {
+            let (a, b) = (slot(first)?, slot(last)?);
+            let mut out = serde_json::Map::new();
+            for n in a..=b {
+                out.insert(n.to_string(), json!(d.preset_name(n)?));
+            }
+            Value::Object(out)
         }
         ["export", s, out] => {
             let dump = d.export_preset(slot(s)?)?;

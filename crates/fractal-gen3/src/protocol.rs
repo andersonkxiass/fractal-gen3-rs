@@ -106,6 +106,11 @@ pub fn get_scene(model: u8) -> Vec<u8> {
     frame(model, FUNC_SCENE, &[QUERY])
 }
 
+/// Asks for the name of a stored preset.
+pub fn get_preset_name(model: u8, slot: u16) -> Vec<u8> {
+    frame(model, FUNC_PATCH_NAME, &encode14(slot))
+}
+
 /// Asks for the current preset's number and name.
 pub fn get_patch_name(model: u8) -> Vec<u8> {
     frame(model, FUNC_PATCH_NAME, &[QUERY, QUERY])

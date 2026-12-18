@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Units this app talks to, by USB vendor id (decimal). -->
+    <usb-device vendor-id="9318" />
+</resources>

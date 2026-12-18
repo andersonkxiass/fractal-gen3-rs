@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/fractal-gen3", "crates/fractal-gen3-cli"]
+members = ["crates/fractal-gen3", "crates/fractal-gen3-cli", "crates/fractal-gen3-ffi", "crates/uniffi-bindgen"]
 
 [workspace.package]
 version = "0.1.0"
