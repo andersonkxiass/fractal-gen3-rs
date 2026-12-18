@@ -15,6 +15,7 @@ pub mod body;
 pub mod container;
 pub mod device;
 mod error;
+pub mod params;
 pub mod protocol;
 #[cfg(feature = "serial")]
 pub mod serial;

@@ -30,6 +30,8 @@ fn main() -> ExitCode {
             ("transplant", [base, donor, output, edits @ ..]) => {
                 edit::transplant(base, donor, output, edits)
             }
+            ("params", [block]) => params(block, ""),
+            ("params", [block, query]) => params(block, query),
             ("device", [port, rest @ ..]) => live::run(port, rest),
             _ => return usage(),
         },
@@ -56,7 +58,7 @@ fn read(path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  fg3 decode|check <file.syx>\n  fg3 edit <in.syx> <out.syx> [edits]\n  \
+        "usage:\n  fg3 decode|check <file.syx>\n  fg3 params BLOCK [QUERY]                    live parameters of a block\n  fg3 edit <in.syx> <out.syx> [edits]\n  \
          fg3 transplant <base.syx> <donor.syx> <out.syx> [--scenes ABBCAACA] [edits]\n\n{}\n\n{}",
         edit::USAGE,
         live::USAGE
@@ -123,4 +125,17 @@ fn check(bytes: &[u8]) -> Result<Value, fractal_gen3::Error> {
         "rebuilt_decodes_same": rebuilt_decodes_same,
         "rebuilt_crc_valid": rebuilt_crc_valid,
     }))
+}
+
+fn params(block: &str, query: &str) -> CmdResult {
+    let q = query.to_lowercase();
+    let list: Vec<Value> = fractal_gen3::params::block_params(block)
+        .iter()
+        .filter(|p| q.is_empty() || p.name.to_lowercase().contains(&q) || p.symbol.to_lowercase().contains(&q))
+        .map(|p| json!({ "id": p.id, "name": p.name, "symbol": p.symbol, "unit": format!("{:?}", p.unit), "range": p.range() }))
+        .collect();
+    if list.is_empty() && q.is_empty() {
+        return Err(format!("no parameter table for {block:?}").into());
+    }
+    Ok(Value::Array(list))
 }

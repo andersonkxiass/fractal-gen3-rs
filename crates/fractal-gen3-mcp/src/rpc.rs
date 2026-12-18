@@ -16,7 +16,7 @@ Every device call waits for the unit's confirmation.
 - fm3_write_preset and fm3_store_preset overwrite a slot: use them only when the user asked to save or write. \
 The slot's previous content is backed up first; the result names the backup file.
 - Offline edits (preset_edit, preset_transplant_amp) write a new file and never touch the unit.
-- Live parameter ids are not stored column numbers; for Delay, live id = stored column + 6 (type 6, time 8).";
+- Live parameters have names (preset_params); fm3_set_param takes display values. Live ids are not stored column numbers.";
 
 /// Reads requests until stdin closes.
 pub fn serve(input: impl BufRead, mut output: impl Write) {

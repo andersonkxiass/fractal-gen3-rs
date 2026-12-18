@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fractal_gen3::body::MODEL_FM3;
 use fractal_gen3::device::Device;
+use fractal_gen3::params::{Param, block_params, find_param};
 use fractal_gen3::protocol::effect_id;
 use fractal_gen3::serial::SerialTransport;
 use fractal_gen3::{DecodedPreset, Preset, PresetDump, Target};
@@ -118,27 +119,42 @@ pub fn list() -> Value {
         ),
         tool(
             "fm3_set_param",
-            "Sets a parameter of a block on its current channel, by live parameter id. Give `ordinal` for types and lists, \
-             `raw` (0..65534) for continuous values. Returns the unit's normalized echo. Unsaved until fm3_store_preset.",
+            "Sets a parameter of a block on its current channel. `param` is a name (caption or symbol, see preset_params) or a \
+             live id. Give `value` in display units (knob 0..10, dB, ms, Hz, %...; a type name or ordinal for lists), or `raw` \
+             (0..65534) for a parameter without a known range. Unsaved until fm3_store_preset.",
             json!({
                 "block": block,
-                "param_id": { "type": "integer", "minimum": 0 },
-                "ordinal": { "type": "integer", "minimum": 0 },
+                "param": { "type": ["string", "integer"], "description": "e.g. \"bass\", \"time\", \"DISTORT_MASTER\", 8" },
+                "value": { "type": ["number", "string"] },
                 "raw": { "type": "integer", "minimum": 0, "maximum": 65534 },
             }),
-            &["block", "param_id"],
+            &["block", "param"],
             changes_unit(),
         ),
         tool(
             "fm3_read_block",
-            "Reads every live parameter value of a block, all channels (raw 0..65534 or ordinals), indexed by live parameter id.",
-            json!({ "block": block }),
+            "Reads a block's live parameter values by name, with display values where the range is known. \
+             Default: the channel the current scene uses; `channel` picks one, `all` all four. \
+             `query` keeps only parameters whose name or symbol contains it.",
+            json!({
+                "block": block,
+                "channel": { "type": "string", "enum": ["A", "B", "C", "D", "all"] },
+                "query": { "type": "string" },
+            }),
             &["block"],
             read_only(),
         ),
         tool(
             "preset_types",
             "Lists the type names of a block family with their ids, optionally filtered by a search text.",
+            json!({ "block": block, "query": { "type": "string" } }),
+            &["block"],
+            read_only(),
+        ),
+        tool(
+            "preset_params",
+            "Lists a block's live parameters: id, name, symbol, unit and display range. Optional search text. \
+             Units and ranges come from FM3-Edit's catalog; Amp and Delay type and Delay time are confirmed on the unit.",
             json!({ "block": block, "query": { "type": "string" } }),
             &["block"],
             read_only(),
@@ -487,35 +503,174 @@ fn block(args: &Value) -> Res {
     }))
 }
 
+/// The type parameter of a block takes type names from the type table.
+fn is_type_param(p: &Param) -> bool {
+    p.is_type()
+}
+
+fn param_json(p: &Param) -> Value {
+    let mut v = json!({ "id": p.id, "name": p.name, "symbol": p.symbol, "unit": p.unit });
+    if let Some((lo, hi)) = p.range() {
+        v["min"] = json!(lo);
+        v["max"] = json!(hi);
+        if p.log {
+            v["scale"] = json!("log");
+        }
+    }
+    v
+}
+
 fn set_param(args: &Value) -> Res {
     let spec = str_arg(args, "block")?;
     let eid = block_id(spec)?;
-    let pid = u64_arg(args, "param_id")? as u16;
-    let (mut d, _) = open()?;
-    let echo = match (opt_u64(args, "ordinal")?, opt_u64(args, "raw")?) {
-        (Some(o), None) => dev(d.set_param_ordinal(eid, pid, o as u16))?,
-        (None, Some(r)) if r <= 65534 => dev(d.set_param_raw(eid, pid, r as u16))?,
-        _ => return Err("give either `ordinal` or `raw` (0..65534)".into()),
+    let query = match args.get("param") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return Err("`param` is required".into()),
     };
-    Ok(json!({ "block": spec, "param_id": pid, "echo": echo }))
+    let p = find_param(spec, &query)?;
+    let family = spec.trim_end_matches(|c: char| c.is_ascii_digit());
+    enum Write {
+        Ordinal(u16, Option<String>),
+        Raw(u16),
+    }
+    let write = match (args.get("value"), opt_u64(args, "raw")?) {
+        (Some(Value::String(name)), None) if is_type_param(p) => {
+            let id = fractal_gen3::body::find_type(family, name)?;
+            Write::Ordinal(
+                id,
+                fractal_gen3::body::type_name(family, id).map(String::from),
+            )
+        }
+        (Some(Value::Number(n)), None) if p.is_discrete() => {
+            let o = n
+                .as_u64()
+                .filter(|&o| o <= u16::MAX as u64)
+                .ok_or("a list value must be an ordinal (0, 1, 2...)")?;
+            let name = if is_type_param(p) {
+                fractal_gen3::body::type_name(family, o as u16).map(String::from)
+            } else {
+                None
+            };
+            Write::Ordinal(o as u16, name)
+        }
+        (Some(Value::Number(n)), None) => Write::Raw(p.to_raw(n.as_f64().unwrap_or(f64::NAN))?),
+        (None, Some(r)) if r <= 65534 => Write::Raw(r as u16),
+        (Some(Value::String(_)), None) => return Err(format!("{} takes a number", p.symbol)),
+        _ => return Err("give either `value` or `raw` (0..65534)".into()),
+    };
+    let (mut d, _) = open()?;
+    let mut out = json!({ "block": spec, "param": param_json(p) });
+    match write {
+        Write::Ordinal(o, name) => {
+            out["echo"] = json!(dev(d.set_param_ordinal(eid, p.id, o))?);
+            out["ordinal"] = json!(o);
+            if let Some(name) = name {
+                out["type_name"] = json!(name);
+            }
+        }
+        Write::Raw(r) => {
+            out["echo"] = json!(dev(d.set_param_raw(eid, p.id, r))?);
+            out["raw"] = json!(r);
+            if let Some(v) = p.display(r) {
+                out["value"] = json!((v * 1000.0).round() / 1000.0);
+            }
+        }
+    }
+    out["channel"] = json!(((b'A' + dev(d.channel(eid))?) as char).to_string());
+    Ok(out)
 }
 
 fn read_block(args: &Value) -> Res {
     let spec = str_arg(args, "block")?;
+    let eid = block_id(spec)?;
+    let family = spec.trim_end_matches(|c: char| c.is_ascii_digit());
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
     let (mut d, _) = open()?;
-    let r = dev(d.read_block(block_id(spec)?))?;
+    let r = dev(d.read_block(eid))?;
     let n = r.values.len();
-    let channels: Value = if n > 0 && n % 4 == 0 {
-        let stride = n / 4;
-        json!({ "A": &r.values[..stride], "B": &r.values[stride..2 * stride],
-                "C": &r.values[2 * stride..3 * stride], "D": &r.values[3 * stride..] })
+    let (count, stride) = if n > 0 && n % 4 == 0 {
+        (4, n / 4)
     } else {
-        json!({ "all": r.values })
+        (1, n)
     };
-    Ok(json!({ "block": spec, "item_count": r.item_count, "values_by_channel": channels }))
+    let wanted: Vec<usize> = match args.get("channel").and_then(Value::as_str) {
+        Some("all") => (0..count).collect(),
+        Some(c) if count == 4 => {
+            vec![channel_arg(&json!({ "c": c }), "c")? as usize - 'A' as usize]
+        }
+        _ if count == 4 => vec![dev(d.channel(eid))? as usize],
+        _ => vec![0],
+    };
+    let params = block_params(spec);
+    let mut channels = serde_json::Map::new();
+    for ch in wanted {
+        let values = &r.values[ch * stride..(ch + 1) * stride];
+        let mut named = Vec::new();
+        for (id, &raw) in values.iter().enumerate() {
+            let p = params.iter().find(|p| p.id as usize == id);
+            let name = p.map_or_else(|| format!("#{id}"), |p| p.name.to_string());
+            let symbol = p.map_or("", |p| p.symbol);
+            if !query.is_empty()
+                && !name.to_lowercase().contains(&query)
+                && !symbol.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            let mut v = json!({ "id": id, "name": name, "raw": raw });
+            if let Some(p) = p {
+                v["symbol"] = json!(p.symbol);
+                if let Some(x) = p.display(raw) {
+                    v["value"] = json!((x * 1000.0).round() / 1000.0);
+                    v["unit"] = json!(p.unit);
+                } else if is_type_param(p) {
+                    v["type_name"] = json!(fractal_gen3::body::type_name(family, raw));
+                }
+            }
+            named.push(v);
+        }
+        let key = if count == 4 {
+            ((b'A' + ch as u8) as char).to_string()
+        } else {
+            "all".into()
+        };
+        channels.insert(key, Value::Array(named));
+    }
+    Ok(json!({ "block": spec, "item_count": r.item_count, "channels": channels }))
 }
 
 // ── offline ────────────────────────────────────────────────────────────
+
+fn preset_params(args: &Value) -> Res {
+    let block = str_arg(args, "block")?;
+    let params = block_params(block);
+    if params.is_empty() {
+        let known: Vec<_> = fractal_gen3::params::blocks().collect();
+        return Err(format!(
+            "no parameter table for {block:?}; known: {}",
+            known.join(", ")
+        ));
+    }
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let list: Vec<Value> = params
+        .iter()
+        .filter(|p| {
+            query.is_empty()
+                || p.name.to_lowercase().contains(&query)
+                || p.symbol.to_lowercase().contains(&query)
+        })
+        .map(param_json)
+        .collect();
+    Ok(json!({ "block": block, "count": list.len(), "params": list }))
+}
 
 fn preset_types(args: &Value) -> Res {
     let block = str_arg(args, "block")?;
@@ -701,6 +856,7 @@ pub fn call(name: &str, args: &Value) -> Option<Res> {
         "fm3_set_param" => set_param(args),
         "fm3_read_block" => read_block(args),
         "preset_types" => preset_types(args),
+        "preset_params" => preset_params(args),
         "preset_edit" => preset_edit(args),
         "preset_transplant_amp" => transplant_amp(args),
         _ => return None,

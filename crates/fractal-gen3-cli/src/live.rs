@@ -18,6 +18,7 @@ device commands (PORT is a serial device path, or `auto`):
   fg3 device PORT switch SLOT               load a stored preset
   fg3 device PORT scene [1..8]              read or select the scene
   fg3 device PORT read BLOCK [N]            all parameters of block instance N (default 1)
+  fg3 device PORT set BLOCK PARAM VALUE     set a parameter by name, in display units (a type name for types)
   fg3 device PORT set-type BLOCK PID ORD    set a list parameter on the current channel
   fg3 device PORT set-raw BLOCK PID RAW     set a continuous parameter (0..65534)
   fg3 device PORT channel BLOCK [A..D]      read or set the channel the current scene uses
@@ -96,6 +97,22 @@ pub fn run(port: &str, args: &[String]) -> Res<Value> {
             let id = block_id(block)?;
             let r = d.read_block(id)?;
             json!({ "effect_id": id, "item_count": r.item_count, "values": r.values })
+        }
+        ["set", block, param, value] => {
+            let p = fractal_gen3::params::find_param(block, param)?;
+            let id = block_id(block)?;
+            let family = block.trim_end_matches(|c: char| c.is_ascii_digit());
+            if p.is_discrete() {
+                let ord = match value.parse::<u16>() {
+                    Ok(o) => o,
+                    Err(_) if p.is_type() => fractal_gen3::body::find_type(family, value)?,
+                    Err(_) => return Err(format!("{} takes an ordinal", p.symbol).into()),
+                };
+                json!({ "param": p.symbol, "ordinal": ord, "echo": d.set_param_ordinal(id, p.id, ord)? })
+            } else {
+                let raw = p.to_raw(value.parse()?)?;
+                json!({ "param": p.symbol, "raw": raw, "echo": d.set_param_raw(id, p.id, raw)? })
+            }
         }
         ["set-type", block, pid, ord] => {
             let echo = d.set_param_ordinal(block_id(block)?, pid.parse()?, ord.parse()?)?;
