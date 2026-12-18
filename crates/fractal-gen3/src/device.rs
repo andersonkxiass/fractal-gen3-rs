@@ -91,6 +91,16 @@ impl From<Error> for DeviceError {
     }
 }
 
+/// The unit's answer to a parameter set.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct ParamEcho {
+    /// The value, normalized to 0..1 over the parameter's range.
+    pub value: f32,
+    /// The value as the unit shows it, e.g. "10.09 sec".
+    pub text: Option<String>,
+}
+
 /// What to do with a frame while waiting for an answer.
 enum Step<T> {
     Continue,
@@ -340,13 +350,13 @@ impl<T: Transport> Device<T> {
         })
     }
 
-    /// Sets a parameter on the block's current channel and returns the device's echo value.
+    /// Sets a parameter on the block's current channel and returns the unit's echo.
     fn set_param(
         &mut self,
         req: Vec<u8>,
         effect_id: u16,
         param_id: u16,
-    ) -> Result<f32, DeviceError> {
+    ) -> Result<ParamEcho, DeviceError> {
         self.exchange(
             &req,
             Some(protocol::FUNC_PARAMETER),
@@ -357,8 +367,12 @@ impl<T: Transport> Device<T> {
                         effect_id: e,
                         param_id: p,
                         value,
+                        text,
                         ..
-                    } if *e == effect_id && *p == param_id => Step::Done(*value),
+                    } if *e == effect_id && *p == param_id => Step::Done(ParamEcho {
+                        value: *value,
+                        text: text.clone(),
+                    }),
                     _ => Step::Continue,
                 })
             },
@@ -371,7 +385,7 @@ impl<T: Transport> Device<T> {
         effect_id: u16,
         param_id: u16,
         ordinal: u16,
-    ) -> Result<f32, DeviceError> {
+    ) -> Result<ParamEcho, DeviceError> {
         let req = protocol::set_param_ordinal(self.model, effect_id, param_id, ordinal);
         self.set_param(req, effect_id, param_id)
     }
@@ -382,7 +396,7 @@ impl<T: Transport> Device<T> {
         effect_id: u16,
         param_id: u16,
         raw: u16,
-    ) -> Result<f32, DeviceError> {
+    ) -> Result<ParamEcho, DeviceError> {
         let req = protocol::set_param_raw(self.model, effect_id, param_id, raw);
         self.set_param(req, effect_id, param_id)
     }

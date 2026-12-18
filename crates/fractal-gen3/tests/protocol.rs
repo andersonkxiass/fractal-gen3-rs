@@ -317,5 +317,34 @@ fn param_set_returns_the_echo() {
         protocol::set_param_ordinal(M, 70, 6, 5),
         vec![frame(M, 0x01, &echo)],
     )]);
-    assert_eq!(d.set_param_ordinal(70, 6, 5).unwrap(), 5.0);
+    assert_eq!(d.set_param_ordinal(70, 6, 5).unwrap().value, 5.0);
+}
+
+#[test]
+fn a_parameter_echo_carries_the_unit_display_text() {
+    // Captured from an FM3 (firmware 12): Reverb 1 time set to raw 20000.
+    let mut f = vec![0xF0, 0x00, 0x01, 0x74, M, 0x01];
+    f.extend([
+        0x52, 0x00, 0x42, 0x00, 0x01, 0x00, 0x38, 0x02, 0x71, 0x74, 0x03,
+    ]);
+    f.extend([
+        0x00, 0x00, 0x20, 0x00, 0x19, 0x4C, 0x05, 0x63, 0x29, 0x64, 0x40, 0x73,
+    ]);
+    f.extend([0x32, 0x58, 0x60, 0x06, 0x6B, 0x4C, 0x00, 0x00, 0x00, 0x00]);
+    f.push(f.iter().fold(0u8, |a, b| a ^ b) & 0x7F);
+    f.push(0xF7);
+    match protocol::parse(M, &f) {
+        Some(Message::ParamEcho {
+            effect_id,
+            param_id,
+            value,
+            text,
+            ..
+        }) => {
+            assert_eq!((effect_id, param_id), (66, 1));
+            assert!((value - 20000.0 / 65534.0).abs() < 1e-4);
+            assert_eq!(text.as_deref(), Some("30.59 sec"));
+        }
+        other => panic!("{other:?}"),
+    }
 }

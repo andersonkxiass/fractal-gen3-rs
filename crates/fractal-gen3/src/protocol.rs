@@ -232,6 +232,8 @@ pub enum Message {
         effect_id: u16,
         param_id: u16,
         value: f32,
+        /// The value as the unit shows it, e.g. "10.09 sec" (parameter sets only).
+        text: Option<String>,
     },
     /// The channel a block uses in the current scene (answer to a channel set or query).
     Channel {
@@ -302,10 +304,31 @@ pub fn parse(model: u8, frame: &[u8]) -> Option<Message> {
             effect_id: decode14(p[2], p[3]),
             param_id: decode14(p[4], p[5]),
             value: decode_f32(&p[6..11]),
+            text: p.get(15..).and_then(display_text),
         },
         0x77..=0x79 => Message::Dump(func),
         _ => Message::Other(func),
     })
+}
+
+/// Unpacks a parameter echo's display text: 7-bit groups, most significant bit
+/// first, ending at a zero byte.
+fn display_text(packed: &[u8]) -> Option<String> {
+    let (mut acc, mut bits, mut out) = (0u32, 0, Vec::new());
+    for &b in packed {
+        acc = (acc << 7) | (b & 0x7f) as u32;
+        bits += 7;
+        if bits >= 8 {
+            bits -= 8;
+            let byte = ((acc >> bits) & 0xff) as u8;
+            if byte == 0 {
+                break;
+            }
+            out.push(byte);
+        }
+    }
+    let text = String::from_utf8_lossy(&out).trim().to_string();
+    (!text.is_empty() && text.chars().all(|c| !c.is_control())).then_some(text)
 }
 
 /// All parameters of a block, as read live.

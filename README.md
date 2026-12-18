@@ -155,6 +155,11 @@ channels, one size per family, read from the unit) among the families placed
 in the grid, so Input, Output and Vol/Pan decode as such; the TypeScript
 decoder names the first two PEQ and Vol/Pan by width.
 
+Every parameter set is answered with the value as the unit shows it ("30.59
+sec"); `fg3 device ... set` and `fm3_set_param` return it as `echo.text`, so a
+scale can be checked against the unit. Reverb time, measured that way: linear,
+0.1 s at raw 0 to 100 s at raw 65534, as the catalog says.
+
 Confirmed on an FM3: the type lists (Amp and Delay at id 6, Reverb, Chorus and
 Drive at id 0, Comp at id 12), the Delay time scale, and ten named offline
 edits (types in the header and in later channels, knobs, mix, time) that the
