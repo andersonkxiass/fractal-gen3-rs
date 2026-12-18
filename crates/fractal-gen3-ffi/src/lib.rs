@@ -2,6 +2,7 @@
 //!
 //! - [`decode_preset_json`] and [`summarize_preset`] read `.syx` files.
 //! - [`PresetFile`] edits a preset offline.
+//! - [`param_info`], [`block_params`] and [`block_types`] describe parameters.
 //! - [`Fm3`] talks to a unit, through a [`UsbTransport`] the host app implements
 //!   (Android's USB host connection) or a serial port on desktop systems
 //!   ([`Fm3::open_serial`], [`unit_ports`]). Its calls block until the device
@@ -14,8 +15,9 @@ use fractal_gen3::body::MODEL_FM3;
 use fractal_gen3::device::{Device, Transport};
 
 type AnyTransport = Box<dyn Transport + Send>;
+use fractal_gen3::params::{self, Param};
 use fractal_gen3::protocol::effect_id;
-use fractal_gen3::{DecodedPreset, Preset, PresetDump, Target};
+use fractal_gen3::{DecodedPreset, ParamValue, Preset, PresetDump, Target};
 
 uniffi::setup_scaffolding!();
 
@@ -72,8 +74,145 @@ fn channel_letter(channel: &str) -> Result<char, FfiError> {
     }
 }
 
+/// Effect id of a block name with an optional instance: "Delay" or "Delay2".
 fn block_id(block: &str) -> Result<u16, FfiError> {
-    effect_id(block, 1).ok_or_else(|| FfiError::Argument(format!("unknown block {block:?}")))
+    let family = block.trim_end_matches(|c: char| c.is_ascii_digit());
+    let instance = if family.len() < block.len() {
+        block[family.len()..].parse().unwrap_or(0)
+    } else {
+        1
+    };
+    effect_id(family, instance)
+        .ok_or_else(|| FfiError::Argument(format!("unknown block {block:?}")))
+}
+
+fn find(block: &str, param: &str) -> Result<&'static Param, FfiError> {
+    params::find_param(block, param).map_err(FfiError::Argument)
+}
+
+// ── parameters ─────────────────────────────────────────────────────────
+
+/// What a parameter is and how it is shown.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ParamInfo {
+    pub id: u16,
+    pub symbol: String,
+    pub name: String,
+    /// "knob10", "db", "ms", "hz", "percent", "enum"...
+    pub unit: String,
+    /// Display range of a continuous parameter.
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub log: bool,
+    /// A list: set it with an ordinal or an option name.
+    pub discrete: bool,
+    /// Option names by ordinal (a type list's names for the block's type).
+    pub options: Vec<String>,
+}
+
+fn info(block: &str, p: &Param) -> ParamInfo {
+    let family = block.trim_end_matches(|c: char| c.is_ascii_digit());
+    let options = if p.is_type() {
+        let names = fractal_gen3::body::type_names(family);
+        let len = names
+            .iter()
+            .map(|(id, _)| *id as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut out = vec![String::new(); len];
+        for (id, name) in names {
+            out[*id as usize] = name.to_string();
+        }
+        out
+    } else {
+        p.options.iter().map(|s| s.to_string()).collect()
+    };
+    let unit = serde_json::to_value(p.unit)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    ParamInfo {
+        id: p.id,
+        symbol: p.symbol.into(),
+        name: p.name.into(),
+        unit,
+        min: p.range().map(|r| r.0),
+        max: p.range().map(|r| r.1),
+        log: p.log,
+        discrete: p.is_discrete(),
+        options,
+    }
+}
+
+/// A parameter by name, symbol or id (see `fg3 params`).
+#[uniffi::export]
+pub fn param_info(block: String, param: String) -> Result<ParamInfo, FfiError> {
+    Ok(info(&block, find(&block, &param)?))
+}
+
+/// All named parameters of a block, by id.
+#[uniffi::export]
+pub fn block_params(block: String) -> Vec<ParamInfo> {
+    params::block_params(&block)
+        .iter()
+        .map(|p| info(&block, p))
+        .collect()
+}
+
+/// A block's type names by type id.
+#[uniffi::export]
+pub fn block_types(block: String) -> Vec<TypeName> {
+    let family = block.trim_end_matches(|c: char| c.is_ascii_digit());
+    fractal_gen3::body::type_names(family)
+        .iter()
+        .map(|(id, name)| TypeName {
+            id: *id,
+            name: name.to_string(),
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TypeName {
+    pub id: u16,
+    pub name: String,
+}
+
+/// A parameter's value on the unit.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ParamReading {
+    pub param: ParamInfo,
+    /// Raw value (0..65534), or the ordinal of a list.
+    pub raw: u16,
+    /// In display units, for a continuous parameter with a known range.
+    pub value: Option<f64>,
+    /// The option or type name, for a list.
+    pub option: Option<String>,
+}
+
+fn reading(block: &str, p: &Param, raw: u16) -> ParamReading {
+    ParamReading {
+        param: info(block, p),
+        raw,
+        value: if p.is_discrete() {
+            None
+        } else {
+            p.display(raw)
+        },
+        option: if p.is_discrete() {
+            p.ordinal_name(block, raw).map(String::from)
+        } else {
+            None
+        },
+    }
+}
+
+/// The unit's answer to a set: the value as its screen shows it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SetResult {
+    pub raw: u16,
+    /// e.g. "6.50", "375 ms", "PING-PONG".
+    pub shown: Option<String>,
 }
 
 // ── files ──────────────────────────────────────────────────────────────
@@ -196,6 +335,88 @@ impl PresetFile {
             scene as usize,
             channel_letter(&channel)?,
         )?)
+    }
+
+    pub fn scene_names(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .decode()
+            .scene_names
+            .unwrap_or_default()
+    }
+
+    /// Moves scene `from` (1..8) to position `to`, with its name, channels,
+    /// bypass states, level and scene controller values.
+    pub fn move_scene(&self, from: u8, to: u8) -> Result<(), FfiError> {
+        Ok(self
+            .inner
+            .lock()
+            .unwrap()
+            .move_scene(from as usize, to as usize)?)
+    }
+
+    /// Rearranges all scenes: new scene n is old scene `order[n - 1]`.
+    pub fn reorder_scenes(&self, order: Vec<u8>) -> Result<(), FfiError> {
+        let order: [usize; 8] = order
+            .iter()
+            .map(|&s| s as usize)
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| FfiError::Argument("give all 8 scenes".into()))?;
+        Ok(self.inner.lock().unwrap().reorder_scenes(order)?)
+    }
+
+    /// A parameter of a block's channel, stored in the file.
+    pub fn value(
+        &self,
+        block: String,
+        channel: String,
+        param: String,
+    ) -> Result<ParamReading, FfiError> {
+        let p = find(&block, &param)?;
+        let raw = self
+            .inner
+            .lock()
+            .unwrap()
+            .live_param(&block, channel_letter(&channel)?, p.id)?;
+        Ok(reading(&block, p, raw))
+    }
+
+    /// Sets a parameter in display units (an ordinal for a list).
+    pub fn set_value(
+        &self,
+        block: String,
+        channel: String,
+        param: String,
+        value: f64,
+    ) -> Result<u16, FfiError> {
+        let mut f = self.inner.lock().unwrap();
+        Ok(f.set_named_param(
+            &block,
+            channel_letter(&channel)?,
+            &param,
+            ParamValue::Value(value),
+        )?
+        .1)
+    }
+
+    /// Sets a list parameter by option or type name.
+    pub fn set_option(
+        &self,
+        block: String,
+        channel: String,
+        param: String,
+        option: String,
+    ) -> Result<u16, FfiError> {
+        let mut f = self.inner.lock().unwrap();
+        Ok(f.set_named_param(
+            &block,
+            channel_letter(&channel)?,
+            &param,
+            ParamValue::Name(&option),
+        )?
+        .1)
     }
 
     pub fn set_delay_time_ms(&self, channel: String, ms: f64) -> Result<(), FfiError> {
@@ -371,4 +592,121 @@ impl Fm3 {
             .unwrap()
             .set_bypass(block_id(&block)?, bypassed)?)
     }
+
+    /// The channel (A..D) a block uses in the current scene.
+    pub fn channel(&self, block: String) -> Result<String, FfiError> {
+        let c = self.device.lock().unwrap().channel(block_id(&block)?)?;
+        Ok(((b'A' + c) as char).to_string())
+    }
+
+    /// Selects the channel a block uses in the current scene.
+    pub fn set_channel(&self, block: String, channel: String) -> Result<(), FfiError> {
+        let c = channel_letter(&channel)? as u8 - b'A';
+        Ok(self
+            .device
+            .lock()
+            .unwrap()
+            .set_channel(block_id(&block)?, c)?)
+    }
+
+    /// Parameters of a block, on the channel the current scene uses, in one read.
+    pub fn values(
+        &self,
+        block: String,
+        params: Vec<String>,
+    ) -> Result<Vec<ParamReading>, FfiError> {
+        let eid = block_id(&block)?;
+        let wanted = params
+            .iter()
+            .map(|q| find(&block, q))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut d = self.device.lock().unwrap();
+        let r = d.read_block(eid)?;
+        let n = r.values.len();
+        let (stride, ch) = if n > 0 && n % 4 == 0 {
+            (n / 4, d.channel(eid)? as usize)
+        } else {
+            (n, 0)
+        };
+        wanted
+            .into_iter()
+            .map(|p| {
+                let raw = *r.values.get(ch * stride + p.id as usize).ok_or_else(|| {
+                    FfiError::Device(format!("{block} has no value {} on the unit", p.id))
+                })?;
+                Ok(reading(&block, p, raw))
+            })
+            .collect()
+    }
+
+    /// Sets a parameter on the current scene's channel: display units for a
+    /// continuous parameter, an ordinal for a list.
+    pub fn set_value(
+        &self,
+        block: String,
+        param: String,
+        value: f64,
+    ) -> Result<SetResult, FfiError> {
+        let p = find(&block, &param)?;
+        let eid = block_id(&block)?;
+        let mut d = self.device.lock().unwrap();
+        let (raw, echo) = if p.is_discrete() {
+            if value < 0.0 || value.fract() != 0.0 || value > u16::MAX as f64 {
+                return Err(FfiError::Argument(format!(
+                    "{} is a list: give an ordinal",
+                    p.symbol
+                )));
+            }
+            (value as u16, d.set_param_ordinal(eid, p.id, value as u16)?)
+        } else {
+            let raw = p.to_raw(value).map_err(FfiError::Argument)?;
+            (raw, d.set_param_raw(eid, p.id, raw)?)
+        };
+        Ok(SetResult {
+            raw,
+            shown: echo.text,
+        })
+    }
+
+    /// Sets a list parameter by option or type name.
+    pub fn set_option(
+        &self,
+        block: String,
+        param: String,
+        option: String,
+    ) -> Result<SetResult, FfiError> {
+        let p = find(&block, &param)?;
+        let ord = p
+            .find_ordinal(&block, &option)
+            .map_err(FfiError::Argument)?;
+        let echo = self
+            .device
+            .lock()
+            .unwrap()
+            .set_param_ordinal(block_id(&block)?, p.id, ord)?;
+        Ok(SetResult {
+            raw: ord,
+            shown: echo.text,
+        })
+    }
+
+    /// A scene's output level in dB (the Output block's scene level, -20..20).
+    pub fn scene_level(&self, scene: u8) -> Result<f64, FfiError> {
+        let r = self.values("Output".into(), vec![scene_level_param(scene)?])?;
+        r[0].value
+            .ok_or_else(|| FfiError::Device("no scene level".into()))
+    }
+
+    pub fn set_scene_level(&self, scene: u8, db: f64) -> Result<SetResult, FfiError> {
+        self.set_value("Output".into(), scene_level_param(scene)?, db)
+    }
+}
+
+fn scene_level_param(scene: u8) -> Result<String, FfiError> {
+    if !(1..=8).contains(&scene) {
+        return Err(FfiError::Argument(format!(
+            "scene must be 1..8, got {scene}"
+        )));
+    }
+    Ok(format!("OUTPUT_SCENE{scene}"))
 }
