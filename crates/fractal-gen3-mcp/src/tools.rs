@@ -998,8 +998,8 @@ mod tests {
         assert!(block_id("Nope").is_err());
         assert_eq!(timestamp().len(), 15);
         assert_eq!(
-            safe_name("WT Worship LG Vox (4.0)"),
-            "WT-Worship-LG-Vox-4-0"
+            safe_name("My Clean Vox (4.0)"),
+            "My-Clean-Vox-4-0"
         );
         assert!(
             !preset_types(&json!({ "block": "Delay", "query": "tape" })).unwrap()["types"]

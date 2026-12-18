@@ -11,6 +11,10 @@ Ported: the gen-3 preset dump framing, 3-to-16 packing, Huffman codec and CRC
 the preset body decoder (packages/fractal-gen3/src/presetBody.ts), and the type-name
 tables, which tools/gen-tables.mjs copies into crates/fractal-gen3/src/tables.rs.
 The code was rewritten in Rust; behavior is kept identical and checked by tools/parity.mjs.
+The parameter catalog (names, symbols, ids) also comes from MCP MIDI Control;
+tools/gen-params.mjs copies it into crates/fractal-gen3/src/param_table.rs. The
+display scales and list options there were measured on a unit for this project
+(tools/fm3-scales.json, tools/fm3-lists.json).
 
 The preset body layout in MCP MIDI Control was itself reimplemented from the
 fractal-syx-codec reference decoder by BoodieTraps, licensed under the Apache

@@ -4,6 +4,7 @@ description = "MCP server for gen-3 Fractal Audio units and preset files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish = false
 
