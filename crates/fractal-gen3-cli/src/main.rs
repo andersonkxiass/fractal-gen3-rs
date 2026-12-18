@@ -1,0 +1,109 @@
+//! fg3: inspect gen-3 Fractal Audio preset dumps.
+//!
+//!   fg3 decode <file.syx>   print the decoded preset as JSON
+//!   fg3 check <file.syx>    run round-trip checks and print them as JSON
+
+use std::process::ExitCode;
+
+use fractal_gen3::container::{self, huffman_compress, huffman_decompress};
+use fractal_gen3::{DecodedPreset, PresetDump, RawPatch};
+use serde_json::{Value, json};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (cmd, path) = match args.as_slice() {
+        [cmd, path] => (cmd.as_str(), path.as_str()),
+        _ => return usage(),
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("fg3: cannot read {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = match cmd {
+        "decode" => decode(&bytes),
+        "check" => check(&bytes),
+        _ => return usage(),
+    };
+    match result {
+        Ok(v) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&v).expect("JSON values serialize")
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            println!("{}", json!({ "error": e.to_string() }));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: fg3 decode|check <file.syx>");
+    ExitCode::from(2)
+}
+
+fn decode(bytes: &[u8]) -> Result<Value, fractal_gen3::Error> {
+    let preset = DecodedPreset::from_syx(bytes)?;
+    Ok(serde_json::to_value(&preset).expect("decoded preset serializes"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn check(bytes: &[u8]) -> Result<Value, fractal_gen3::Error> {
+    let (dump, len) = PresetDump::parse_at(bytes, 0, None)?;
+    let input = &bytes[..len];
+
+    // Frames: parse then serialize gives the input back.
+    let framing_exact = dump.to_bytes() == input;
+
+    // Raw patch: unpack, repack into the same chunks, recompute the footer.
+    let raw_bytes = dump.raw_patch();
+    let mut repacked = dump.clone();
+    repacked.set_raw_patch(&raw_bytes)?;
+    let repack_exact = repacked.to_bytes() == input;
+
+    let raw = RawPatch::decode(raw_bytes.clone())?;
+    let footer_matches =
+        container::encode_footer_xor(container::raw_patch_xor(&raw_bytes)) == dump.footer_payload;
+
+    // Body: our compressor's output decodes back to the same body.
+    let recompressed = huffman_compress(&raw.body);
+    let recompress_roundtrip = huffman_decompress(&recompressed, raw.body.len())? == raw.body;
+    let stream_end =
+        (container::RAW_PATCH_BODY_OFFSET + raw.compressed_size as usize).min(raw_bytes.len());
+    let device_stream = &raw_bytes[container::RAW_PATCH_BODY_OFFSET.min(stream_end)..stream_end];
+    let matches_device_stream = recompressed == device_stream;
+
+    // A full rebuild from the body is a valid dump that decodes to the same preset.
+    let rebuilt_raw = container::reencode_raw_patch(&raw_bytes, &raw.body)?;
+    let mut rebuilt = dump.clone();
+    rebuilt.set_raw_patch(&rebuilt_raw)?;
+    let rebuilt_bytes = rebuilt.to_bytes();
+    let rebuilt_decodes_same =
+        DecodedPreset::from_syx(&rebuilt_bytes)? == DecodedPreset::from_dump(&dump)?;
+    let rebuilt_crc_valid = RawPatch::decode(rebuilt.raw_patch())?.crc_valid();
+
+    Ok(json!({
+        "model_id": dump.model_id,
+        "chunks": dump.chunk_payloads.len(),
+        "target": format!("{:?}", dump.target()),
+        "framing_exact": framing_exact,
+        "repack_exact": repack_exact,
+        "footer_matches": footer_matches,
+        "crc_valid": raw.crc_valid(),
+        "body_len": raw.body.len(),
+        "compressed_size": raw.compressed_size,
+        "recompress_roundtrip": recompress_roundtrip,
+        "matches_device_stream": matches_device_stream,
+        "recompressed_hex": hex(&recompressed),
+        "rebuilt_decodes_same": rebuilt_decodes_same,
+        "rebuilt_crc_valid": rebuilt_crc_valid,
+    }))
+}

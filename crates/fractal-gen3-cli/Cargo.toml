@@ -1,0 +1,15 @@
+[package]
+name = "fractal-gen3-cli"
+description = "Command-line tool for gen-3 Fractal Audio preset dumps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fg3"
+path = "src/main.rs"
+
+[dependencies]
+fractal-gen3 = { path = "../fractal-gen3", features = ["serde"] }
+serde_json = "1"

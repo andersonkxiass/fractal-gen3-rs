@@ -1,0 +1,23 @@
+fractal-gen3-rs
+Copyright 2026 the fractal-gen3-rs authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This project is a Rust port of parts of MCP MIDI Control
+(https://github.com/TheAndrewStaker/mcp-midi-control),
+Copyright 2026 Stephen Staker, licensed under the Apache License, Version 2.0.
+Ported: the gen-3 preset dump framing, 3-to-16 packing, Huffman codec and CRC
+(packages/fractal-midi/src/shared/presetContainer.ts, packages/fractal-gen3/src/presetDump.ts),
+the preset body decoder (packages/fractal-gen3/src/presetBody.ts), and the type-name
+tables, which tools/gen-tables.mjs copies into crates/fractal-gen3/src/tables.rs.
+The code was rewritten in Rust; behavior is kept identical and checked by tools/parity.mjs.
+
+The preset body layout in MCP MIDI Control was itself reimplemented from the
+fractal-syx-codec reference decoder by BoodieTraps, licensed under the Apache
+License, Version 2.0, and its type rosters derive from that project.
+
+TRADEMARKS
+"Fractal Audio", "Axe-Fx", "FM3" and "FM9" are trademarks of Fractal Audio
+Systems, Inc. This is an unaffiliated community project, not endorsed by
+Fractal Audio Systems. The names are used only to identify the hardware whose
+file format this library reads.
