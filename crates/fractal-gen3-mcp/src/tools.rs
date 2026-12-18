@@ -8,7 +8,7 @@ use fractal_gen3::device::Device;
 use fractal_gen3::params::{Param, block_params, find_param};
 use fractal_gen3::protocol::effect_id;
 use fractal_gen3::serial::SerialTransport;
-use fractal_gen3::{DecodedPreset, Preset, PresetDump, Target};
+use fractal_gen3::{DecodedPreset, ParamValue, Preset, PresetDump, Target};
 use serde_json::{Value, json};
 
 type Res = Result<Value, String>;
@@ -145,6 +145,18 @@ pub fn list() -> Value {
             read_only(),
         ),
         tool(
+            "preset_read_block",
+            "Reads a block's stored values by name from a .syx file or a stored slot, without loading it. \
+             Default channel: the one scene 1 uses; `channel` picks one, `all` all four.",
+            json!({
+                "block": block, "file": path, "slot": slot,
+                "channel": { "type": "string", "enum": ["A", "B", "C", "D", "all"] },
+                "query": { "type": "string" },
+            }),
+            &["block"],
+            read_only(),
+        ),
+        tool(
             "preset_types",
             "Lists the type names of a block family with their ids, optionally filtered by a search text.",
             json!({ "block": block, "query": { "type": "string" } }),
@@ -162,7 +174,8 @@ pub fn list() -> Value {
         tool(
             "preset_edit",
             "Edits a .syx file offline and writes the result to `output`. Never touches the unit. \
-             Edits apply in this order: name, slot, scene_names, types, params, delay_ms, scene_channels, scene_bypass.",
+             Edits apply in this order: name, slot, scene_names, types, values, params, delay_ms, scene_channels, scene_bypass. \
+             `values` sets parameters by name, as fm3_set_param does live.",
             json!({
                 "input": path,
                 "output": path,
@@ -173,9 +186,15 @@ pub fn list() -> Value {
                     "block": block, "channel": channel,
                     "type": { "description": "Type id, or a name (exact, or a unique part of it)", "type": ["string", "integer"] } },
                     "required": ["block", "channel", "type"] } },
+                "values": { "type": "array", "items": { "type": "object", "properties": {
+                    "block": block, "channel": channel,
+                    "param": { "type": ["string", "integer"], "description": "Name, symbol or live id (see preset_params)" },
+                    "value": { "type": ["number", "string"], "description": "Display units, an ordinal for lists, or a type name" },
+                    "raw": { "type": "integer", "minimum": 0, "maximum": 65535 } },
+                    "required": ["block", "channel", "param"] } },
                 "params": { "type": "array", "items": { "type": "object", "properties": {
                     "block": block, "channel": channel,
-                    "column": { "type": "integer", "minimum": 0, "description": "Stored parameter column" },
+                    "column": { "type": "integer", "minimum": 0, "description": "Stored parameter column (live id - 6); prefer `values`" },
                     "raw": { "type": "integer", "minimum": 0, "maximum": 65535 } },
                     "required": ["block", "channel", "column", "raw"] } },
                 "delay_ms": { "type": "array", "items": { "type": "object", "properties": {
@@ -581,43 +600,27 @@ fn set_param(args: &Value) -> Res {
     Ok(out)
 }
 
-fn read_block(args: &Value) -> Res {
-    let spec = str_arg(args, "block")?;
-    let eid = block_id(spec)?;
+/// Names a block's values: `values` is channel-major, `stride` values per channel.
+fn named_values(
+    spec: &str,
+    values: &[u16],
+    count: usize,
+    stride: usize,
+    wanted: &[usize],
+    query: &str,
+) -> Value {
     let family = spec.trim_end_matches(|c: char| c.is_ascii_digit());
-    let query = args
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_lowercase();
-    let (mut d, _) = open()?;
-    let r = dev(d.read_block(eid))?;
-    let n = r.values.len();
-    let (count, stride) = if n > 0 && n % 4 == 0 {
-        (4, n / 4)
-    } else {
-        (1, n)
-    };
-    let wanted: Vec<usize> = match args.get("channel").and_then(Value::as_str) {
-        Some("all") => (0..count).collect(),
-        Some(c) if count == 4 => {
-            vec![channel_arg(&json!({ "c": c }), "c")? as usize - 'A' as usize]
-        }
-        _ if count == 4 => vec![dev(d.channel(eid))? as usize],
-        _ => vec![0],
-    };
     let params = block_params(spec);
     let mut channels = serde_json::Map::new();
-    for ch in wanted {
-        let values = &r.values[ch * stride..(ch + 1) * stride];
+    for &ch in wanted {
         let mut named = Vec::new();
-        for (id, &raw) in values.iter().enumerate() {
+        for (id, &raw) in values[ch * stride..(ch + 1) * stride].iter().enumerate() {
             let p = params.iter().find(|p| p.id as usize == id);
             let name = p.map_or_else(|| format!("#{id}"), |p| p.name.to_string());
             let symbol = p.map_or("", |p| p.symbol);
             if !query.is_empty()
-                && !name.to_lowercase().contains(&query)
-                && !symbol.to_lowercase().contains(&query)
+                && !name.to_lowercase().contains(query)
+                && !symbol.to_lowercase().contains(query)
             {
                 continue;
             }
@@ -640,7 +643,80 @@ fn read_block(args: &Value) -> Res {
         };
         channels.insert(key, Value::Array(named));
     }
+    Value::Object(channels)
+}
+
+/// Channels to show: `channel` (A..D or all), else `current`.
+fn wanted_channels(
+    args: &Value,
+    count: usize,
+    current: impl FnOnce() -> Result<usize, String>,
+) -> Result<Vec<usize>, String> {
+    Ok(match args.get("channel").and_then(Value::as_str) {
+        Some("all") => (0..count).collect(),
+        Some(c) if count == 4 => {
+            vec![channel_arg(&json!({ "c": c }), "c")? as usize - 'A' as usize]
+        }
+        _ if count == 4 => vec![current()?],
+        _ => vec![0],
+    })
+}
+
+fn query_arg(args: &Value) -> String {
+    args.get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+fn read_block(args: &Value) -> Res {
+    let spec = str_arg(args, "block")?;
+    let eid = block_id(spec)?;
+    let (mut d, _) = open()?;
+    let r = dev(d.read_block(eid))?;
+    let n = r.values.len();
+    let (count, stride) = if n > 0 && n % 4 == 0 {
+        (4, n / 4)
+    } else {
+        (1, n)
+    };
+    let wanted = wanted_channels(args, count, || Ok(dev(d.channel(eid))? as usize))?;
+    let channels = named_values(spec, &r.values, count, stride, &wanted, &query_arg(args));
     Ok(json!({ "block": spec, "item_count": r.item_count, "channels": channels }))
+}
+
+fn preset_read_block(args: &Value) -> Res {
+    let spec = str_arg(args, "block")?;
+    let bytes = match (
+        slot_arg(args, "slot")?,
+        args.get("file").and_then(Value::as_str),
+    ) {
+        (Some(slot), None) => open()?
+            .0
+            .export_preset(slot)
+            .map_err(|e| e.to_string())?
+            .to_bytes(),
+        (None, Some(file)) => read_file(file)?,
+        _ => return Err("give either `slot` or `file`".into()),
+    };
+    let p = Preset::from_syx(&bytes).map_err(|e| e.to_string())?;
+    let block = p.block_instance(spec).map_err(|e| e.to_string())?;
+    let (cols, rows) = (block.cols as usize, block.rows as usize);
+    let mut values = Vec::with_capacity(cols * rows);
+    for ch in 0..rows {
+        for id in 0..cols as u16 {
+            values.push(
+                p.live_param(spec, (b'A' + ch as u8) as char, id)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+    }
+    let count = if rows == 4 { 4 } else { 1 };
+    let stride = if rows == 4 { cols } else { cols * rows };
+    let scene1 = block.scene_channels.map_or(0, |s| s[0] as usize);
+    let wanted = wanted_channels(args, count, || Ok(scene1))?;
+    let channels = named_values(spec, &values, count, stride, &wanted, &query_arg(args));
+    Ok(json!({ "block": spec, "channels": channels }))
 }
 
 // ── offline ────────────────────────────────────────────────────────────
@@ -745,6 +821,32 @@ fn apply_edits(p: &mut Preset, args: &Value) -> Result<Vec<String>, String> {
             fractal_gen3::body::type_name(block.trim_end_matches(|c: char| c.is_ascii_digit()), id)
                 .unwrap_or("?");
         log.push(format!("{block} {ch} type {id} {name}"));
+    }
+    for q in each(args, "values")? {
+        let (block, ch) = (str_arg(q, "block")?, channel_arg(q, "channel")?);
+        let name = match q.get("param") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Err("`param` is required".into()),
+        };
+        let value = match (q.get("value"), opt_u64(q, "raw")?) {
+            (Some(Value::String(s)), None) => ParamValue::Name(s),
+            (Some(Value::Number(n)), None) => ParamValue::Value(n.as_f64().unwrap_or(f64::NAN)),
+            (None, Some(r)) => {
+                ParamValue::Raw(u16::try_from(r).map_err(|_| "raw must be 0..65535")?)
+            }
+            _ => return Err("give either `value` or `raw`".into()),
+        };
+        let (p, raw) = p
+            .set_named_param(block, ch, &name, value)
+            .map_err(|e| e.to_string())?;
+        let shown = p
+            .display(raw)
+            .map_or(String::new(), |v| format!(" ({:.3} {:?})", v, p.unit));
+        log.push(format!(
+            "{block} {ch} {} ({}, id {}) = raw {raw}{shown}",
+            p.name, p.symbol, p.id
+        ));
     }
     for q in each(args, "params")? {
         let (block, ch) = (str_arg(q, "block")?, channel_arg(q, "channel")?);
@@ -857,6 +959,7 @@ pub fn call(name: &str, args: &Value) -> Option<Res> {
         "fm3_read_block" => read_block(args),
         "preset_types" => preset_types(args),
         "preset_params" => preset_params(args),
+        "preset_read_block" => preset_read_block(args),
         "preset_edit" => preset_edit(args),
         "preset_transplant_amp" => transplant_amp(args),
         _ => return None,

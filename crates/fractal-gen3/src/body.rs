@@ -218,6 +218,92 @@ const EFFECT_BASES: &[(u16, &str)] = &[
     (191, "Multiplexer"),
 ];
 
+/// Live parameter count of each block family on an FM3 (firmware 12), read
+/// from a unit. A stored block of the family holds this many words: columns
+/// times channels.
+const FM3_SIZES: &[(&str, usize)] = &[
+    ("Input", 40),
+    ("Output", 104),
+    ("Comp", 148),
+    ("GEQ", 80),
+    ("PEQ", 132),
+    ("Amp", 576),
+    ("Cab", 424),
+    ("Reverb", 284),
+    ("Delay", 356),
+    ("MultiTap", 484),
+    ("Chorus", 128),
+    ("Flanger", 132),
+    ("Rotary", 84),
+    ("Phaser", 140),
+    ("Wah", 100),
+    ("Formant", 48),
+    ("Vol/Pan", 60),
+    ("Tremolo", 88),
+    ("Pitch", 456),
+    ("Filter", 148),
+    ("Drive", 176),
+    ("Enhancer", 48),
+    ("Mixer", 84),
+    ("Synth", 168),
+    ("Megatap", 70),
+    ("Gate", 76),
+    ("RingMod", 26),
+    ("MultiComp", 148),
+    ("Ten-Tap", 192),
+    ("Resonator", 80),
+    ("Looper", 24),
+    ("Plex Delay", 384),
+    ("Send", 2),
+    ("Return", 6),
+    ("Multiplexer", 28),
+];
+
+/// Stored size (columns x channels) of a block family on an FM3 with firmware 12.
+pub fn fm3_block_size(family: &str) -> Option<usize> {
+    FM3_SIZES
+        .iter()
+        .find(|(f, _)| *f == family)
+        .map(|(_, n)| *n)
+}
+
+/// Four-channel widths of FM3 blocks saved by firmware 10.
+const FM3_FW10_COLS: &[(&str, u16)] = &[
+    ("Cab", 101),
+    ("Delay", 88),
+    ("Drive", 42),
+    ("Drive", 43),
+    ("Pitch", 113),
+];
+
+/// The families a stored FM3 block of this shape can be: those placed in the
+/// grid if any is (`true`), else every family of that size (`false`).
+fn fm3_candidates(cols: u16, rows: u16, placed: &[u16]) -> (Vec<&'static str>, bool) {
+    let size = cols as usize * rows as usize;
+    let is_placed = |family: &str| {
+        effect_base(family)
+            .is_some_and(|base| placed.iter().any(|&e| (base..base + 4).contains(&e)))
+    };
+    let mut all: Vec<&'static str> = FM3_SIZES
+        .iter()
+        .filter(|(_, n)| *n == size)
+        .map(|(f, _)| *f)
+        .chain(
+            FM3_FW10_COLS
+                .iter()
+                .filter(|(_, c)| *c == cols && rows == 4)
+                .map(|(f, _)| *f),
+        )
+        .collect();
+    all.dedup();
+    let placed_only: Vec<_> = all.iter().copied().filter(|f| is_placed(f)).collect();
+    if placed_only.is_empty() {
+        (all, false)
+    } else {
+        (placed_only, true)
+    }
+}
+
 /// Effect id of a block family's first instance, e.g. "Delay" -> 70.
 pub fn effect_base(family: &str) -> Option<u16> {
     EFFECT_BASES
@@ -576,19 +662,51 @@ fn channel_with_type(block: &str, tid: u16) -> Channel {
     }
 }
 
-fn walk_blocks(data: &[u8], chain_start: usize, profile: &DeviceProfile) -> Vec<Block> {
+/// Walks the stored blocks. On an FM3 a block is identified by its size among
+/// the families placed in the grid (`placed`: effect ids); otherwise, and when
+/// the grid is unknown, by its column count.
+fn walk_blocks(
+    data: &[u8],
+    chain_start: usize,
+    profile: &DeviceProfile,
+    placed: Option<&[u16]>,
+) -> Vec<Block> {
     let mut out = Vec::new();
     for (pos, cols, rows, _) in chain_entries(data, chain_start) {
         if cols == 25 && rows == 1 {
             continue; // modifier slot
         }
-        let Some(mut name) = profile.block_for_cols(cols) else {
-            continue;
+        let by_width = profile.block_for_cols(cols);
+        let mut in_grid = false;
+        let mut name = match placed {
+            Some(placed) if profile.model_id == MODEL_FM3 => {
+                let (candidates, placed_match) = fm3_candidates(cols, rows, placed);
+                in_grid = placed_match;
+                match candidates.as_slice() {
+                    [] => match by_width {
+                        Some(n) => n,
+                        None => continue,
+                    },
+                    [one] => *one,
+                    several => by_width
+                        .filter(|w| several.contains(w))
+                        .unwrap_or(several[0]),
+                }
+            }
+            _ => match by_width {
+                Some(n) => n,
+                None => continue,
+            },
         };
         let params = pos + BLOCK_HEADER_WORDS * 2;
         let c = cols as usize;
+        let tie = matches!(placed, Some(p) if profile.model_id == MODEL_FM3 && fm3_candidates(cols, rows, p).0.len() > 1);
 
-        if name == "Comp" && cols == 37 && rows == 4 {
+        if (placed.is_none() || tie)
+            && matches!(name, "Comp" | "Filter" | "MultiComp")
+            && cols == 37
+            && rows == 4
+        {
             name = if u16_at(data, params) >= 32767 {
                 "MultiComp"
             } else if u16_at(data, params + 8) >= 100 {
@@ -597,7 +715,12 @@ fn walk_blocks(data: &[u8], chain_start: usize, profile: &DeviceProfile) -> Vec<
                 "Comp"
             };
         }
-        if name == "Flanger" && cols == 33 && rows == 4 && u16_at(data, pos + 34) > 28 {
+        if !in_grid
+            && matches!(name, "Flanger" | "PEQ")
+            && cols == 33
+            && rows == 4
+            && u16_at(data, pos + 34) > 28
+        {
             continue; // a system block with the same width
         }
 
@@ -833,7 +956,18 @@ pub fn decode_body(body: &[u8], model_id: u8) -> PresetBody {
 
     let chain_start = find_block_chain_start(body);
     if let Some(start) = chain_start {
-        let blocks = walk_blocks(body, start, &profile);
+        let placed: Option<Vec<u16>> = out.grid.as_ref().map(|g| {
+            g.iter()
+                .map(|c| c.effect_id)
+                .filter(|&e| e < 1024)
+                .collect()
+        });
+        let blocks = walk_blocks(
+            body,
+            start,
+            &profile,
+            placed.as_deref().filter(|p| !p.is_empty()),
+        );
         out.amp1 = blocks
             .iter()
             .find(|b| b.block == "Amp")

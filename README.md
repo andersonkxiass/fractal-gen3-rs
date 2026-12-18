@@ -99,7 +99,7 @@ WebSerial transport instead.
 
 ## MCP server
 
-`fg3-mcp` gives an MCP client (Claude Code, Claude Desktop) 15 tools:
+`fg3-mcp` gives an MCP client (Claude Code, Claude Desktop) 16 tools:
 
 | Tool | Does |
 |---|---|
@@ -107,7 +107,7 @@ WebSerial transport instead.
 | `fm3_export_preset` | save a slot to a `.syx` file |
 | `fm3_write_preset`, `fm3_store_preset` | overwrite a slot; its previous content is exported to the backup folder first, and a write is read back and compared |
 | `fm3_switch_preset`, `fm3_set_scene`, `fm3_block`, `fm3_set_param` | live changes (channel, bypass, parameters), unsaved until stored |
-| `preset_types`, `preset_params`, `preset_edit`, `preset_transplant_amp` | offline: type and parameter catalogs, structured edits of a file, amp and cab transplant |
+| `preset_types`, `preset_params`, `preset_read_block`, `preset_edit`, `preset_transplant_amp` | offline: type and parameter catalogs, a file's or slot's values by name, structured edits of a file (parameters by name too), amp and cab transplant |
 
 The port is opened for each call and closed after it, so the app or FM3-Edit
 can use the unit between calls. `FG3_PORT` picks a port; `FG3_BACKUP_DIR`
@@ -126,17 +126,41 @@ catalog of mcp-midi-control, which was mined from FM3-Edit. `find_param`
 takes a caption, a symbol or an id; `to_raw` and `display` convert between
 display values and raw values.
 
+The same names work on the unit and in files:
+
 ```sh
 fg3 params Amp bass
-fg3 device auto set Amp bass 6.5
-fg3 device auto set Delay type "Dual Head Tape"
-fg3 device auto set Delay time 375
+fg3 device auto set Amp bass 6.5                               # live
+fg3 edit in.syx out.syx --set Amp:A:bass=6.5 \
+    --set "Reverb:B:type=Medium Plate" --set Delay:A:time=420   # offline
 ```
 
-Confirmed on an FM3 against stored presets: the type lists (Amp and Delay at
-id 6, Reverb, Chorus and Drive at id 0, Comp at id 12) and the Delay time
-scale. Other units and ranges are the editor catalog's display conventions,
-not measured; a parameter without a known range takes raw values only.
+### Stored layout
+
+A block stores its live parameter list contiguously, channel after channel,
+starting 6 words before the channel values: live id `k` of channel `c` is body
+word `params_offset/2 - 6 + c*cols + k`. Channel A's ids 0..5 sit in the block
+header; channel B's in the last 6 columns of channel A, and so on. Measured on
+an FM3 (firmware 12) by comparing every live value with the stored preset:
+12,350 of 12,350 values across 19 blocks of firmware-12 presets, and 27 block
+families in all. `Preset::live_param`, `set_live_param` and `set_named_param`
+use it.
+
+Presets saved by older firmware have other block widths (Delay 88, Drive 42,
+Cab 101, Amp 132...); the unit converts them when it loads them. Named edits
+refuse such blocks: load the preset on the unit and store it to update it.
+
+On the FM3 the decoder identifies a stored block by its size (columns x
+channels, one size per family, read from the unit) among the families placed
+in the grid, so Input, Output and Vol/Pan decode as such; the TypeScript
+decoder names the first two PEQ and Vol/Pan by width.
+
+Confirmed on an FM3: the type lists (Amp and Delay at id 6, Reverb, Chorus and
+Drive at id 0, Comp at id 12), the Delay time scale, and ten named offline
+edits (types in the header and in later channels, knobs, mix, time) that the
+unit reported back unchanged after loading the file. Other units and ranges
+are the editor catalog's display conventions, not measured; a parameter
+without a known range takes raw values only.
 
 ## FM3 Remote (apps/)
 

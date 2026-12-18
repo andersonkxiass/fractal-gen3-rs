@@ -9,7 +9,9 @@ edits:
   --slot N | --edit-buffer         where the file is written when sent
   --scene-name S=TEXT              scene 1..8 name
   --type BLOCK:CH=NAME|ID          block type of channel A..D, e.g. Delay:B=\"Stereo Tape\"
-  --param BLOCK:CH:P=RAW           raw value of parameter column P
+  --set BLOCK:CH:PARAM=VALUE       a parameter by name, in display units (a type name for types),
+                                   e.g. Amp:A:bass=6.5, Delay:B:type=\"Stereo Tape\" (see fg3 params)
+  --param BLOCK:CH:P=RAW           raw value of stored column P (live id - 6)
   --delay-ms CH=MS                 delay time of a channel
   --channel BLOCK:S=CH             channel the block uses in scene S
   --bypass BLOCK:S=on|off          bypass the block in scene S (on = bypassed)";
@@ -68,6 +70,24 @@ fn apply_edits(preset: &mut Preset, args: &[String]) -> Res<Vec<String>> {
                 };
                 let name = fractal_gen3::body::type_name(block, id).unwrap_or("?");
                 log.push(format!("{block} {ch} type {id} {name}"));
+            }
+            "--set" => {
+                let (lhs, v) = split_once(value, '=', flag)?;
+                let mut parts = lhs.splitn(3, ':');
+                let (Some(block), Some(ch), Some(name)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(format!("{flag}: expected BLOCK:CH:PARAM=VALUE").into());
+                };
+                let pv = match v.parse::<f64>() {
+                    Ok(x) => fractal_gen3::ParamValue::Value(x),
+                    Err(_) => fractal_gen3::ParamValue::Name(v),
+                };
+                let (p, raw) = preset.set_named_param(block, one_char(ch, flag)?, name, pv)?;
+                log.push(format!(
+                    "{block} {ch} {} ({}, id {}) = raw {raw}",
+                    p.name, p.symbol, p.id
+                ));
             }
             "--param" => {
                 let (lhs, raw) = split_once(value, '=', flag)?;

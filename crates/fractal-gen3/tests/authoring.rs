@@ -323,3 +323,90 @@ fn transplant_reports_a_full_modifier_table() {
         Err(EditError::NoFreeModifier)
     );
 }
+
+// ── live parameters by id and name ─────────────────────────────────────
+
+#[test]
+fn live_ids_are_stored_columns_plus_six() {
+    let mut p = base();
+    // Delay time: live id 8 is stored column 2 (raw = ms x 8.192).
+    let (param, raw) = p
+        .set_named_param("Delay", 'C', "time", fractal_gen3::ParamValue::Value(375.0))
+        .unwrap();
+    assert_eq!((param.id, raw), (8, 3072));
+    assert_eq!(p.param("Delay", 'C', 2).unwrap(), 3072);
+    // Amp type: live id 6 is stored column 0, where the decoder reads the type.
+    p.set_named_param("Amp", 'B', "type", fractal_gen3::ParamValue::Value(42.0))
+        .unwrap();
+    assert_eq!(p.param("Amp", 'B', 0).unwrap(), 42);
+    assert_eq!(p.live_param("Amp", 'B', 6).unwrap(), 42);
+}
+
+#[test]
+fn ids_below_six_sit_in_the_header_or_the_previous_channel() {
+    let mut p = base();
+    let drive = find_type("Drive", "Klone Chiron").unwrap();
+    // Drive keeps its type at live id 0: channel A in header word 17, channel B
+    // at the end of channel A. The decoder reads types from the same places.
+    p.set_named_param(
+        "Drive",
+        'A',
+        "type",
+        fractal_gen3::ParamValue::Name("Klone Chiron"),
+    )
+    .unwrap();
+    p.set_named_param(
+        "Drive",
+        'B',
+        "type",
+        fractal_gen3::ParamValue::Name("Klone Chiron"),
+    )
+    .unwrap();
+    let block = p.block("Drive").unwrap();
+    let w = |off: usize| u16::from_le_bytes([p.body()[off], p.body()[off + 1]]);
+    assert_eq!(w(block.offset + 17 * 2), drive);
+    assert_eq!(w(block.params_offset + (44 - 6) * 2), drive);
+    let decoded = reread(&p);
+    let d = decoded
+        .body
+        .blocks
+        .unwrap()
+        .into_iter()
+        .find(|b| b.block == "Drive")
+        .unwrap();
+    let types: Vec<_> = d.channels.unwrap().iter().map(|c| c.type_id).collect();
+    assert_eq!(&types[..2], &[Some(drive), Some(drive)]);
+}
+
+#[test]
+fn named_values_check_their_range_and_layout() {
+    let mut p = base();
+    assert!(matches!(
+        p.set_named_param("Amp", 'A', "gain", fractal_gen3::ParamValue::Value(11.0)),
+        Err(EditError::Param(_))
+    ));
+    assert!(matches!(
+        p.set_named_param("Amp", 'A', "nonsense", fractal_gen3::ParamValue::Value(1.0)),
+        Err(EditError::Param(_))
+    ));
+    assert!(
+        p.set_live_param("Amp", 'A', 144, 0).is_err(),
+        "id past the block"
+    );
+    assert!(
+        p.set_named_param("Delay2", 'A', "time", fractal_gen3::ParamValue::Value(1.0))
+            .is_err(),
+        "no second delay"
+    );
+
+    // A block saved by firmware 10 (Delay 88 wide) has another layout.
+    let mut body = vec![0u8; 0x3000];
+    let pos = put_block(&mut body, 0x1300, 25, 1, [0; 8], [false; 8]);
+    let pos = put_block(&mut body, pos, 25, 1, [0; 8], [false; 8]);
+    put_block(&mut body, pos, 88, 4, [0; 8], [false; 8]);
+    let mut old = Preset::from_dump(dump_from_body(&body)).unwrap();
+    assert!(matches!(
+        old.set_live_param("Delay", 'A', 8, 1),
+        Err(EditError::OldLayout(_))
+    ));
+}

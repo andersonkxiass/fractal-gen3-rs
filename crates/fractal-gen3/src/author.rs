@@ -7,6 +7,7 @@
 
 use crate::body::{self, BLOCK_HEADER_WORDS, Block, DeviceProfile, TypeLoc};
 use crate::container::{self, RAW_PATCH_NAME_LEN, RAW_PATCH_NAME_OFFSET, u16_at};
+use crate::params::{self, Param};
 use crate::{DecodedPreset, Error, PresetBody, PresetDump, RawPatch, Target};
 
 /// Body offset of the scene names: 8 fields of 32 bytes.
@@ -28,6 +29,17 @@ const MOD_SLOT_INDEX_WORD: usize = 27;
 
 const AMP_EID: u16 = 58;
 
+/// A value for [`Preset::set_named_param`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParamValue<'a> {
+    /// In the parameter's display unit (knob 0..10, dB, ms...), or an ordinal for a list.
+    Value(f64),
+    /// A raw value, 0..=65534 for continuous parameters.
+    Raw(u16),
+    /// A type name, for the block's type.
+    Name(&'a str),
+}
+
 /// Errors from editing a preset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
@@ -43,6 +55,10 @@ pub enum EditError {
     LayoutMismatch(String),
     /// Every modifier entry is in use.
     NoFreeModifier,
+    /// The block was saved by older firmware, whose layout differs.
+    OldLayout(String),
+    /// A parameter name or value that does not resolve.
+    Param(String),
     /// The file could not be decoded or rebuilt.
     Codec(Error),
 }
@@ -56,6 +72,11 @@ impl std::fmt::Display for EditError {
             EditError::OutOfRange(what) => write!(f, "{what} is out of range"),
             EditError::LayoutMismatch(why) => write!(f, "base and donor differ: {why}"),
             EditError::NoFreeModifier => write!(f, "no free modifier entry in the base preset"),
+            EditError::OldLayout(b) => write!(
+                f,
+                "the {b} block was saved by older firmware; load the preset on the unit and store it to update its layout"
+            ),
+            EditError::Param(why) => f.write_str(why),
             EditError::Codec(e) => write!(f, "{e}"),
         }
     }
@@ -285,6 +306,116 @@ impl Preset {
         let off = Self::param_field(&block, channel_index(channel)?, param)?;
         put_u16(&mut self.body, off, raw);
         Ok(())
+    }
+
+    // ── live parameters ────────────────────────────────────────────────
+
+    /// A placed block by family and instance: "Delay" (the first) or "Delay2".
+    pub fn block_instance(&self, spec: &str) -> Result<Block, EditError> {
+        let family = spec.trim_end_matches(|c: char| c.is_ascii_digit());
+        let instance: usize = if family.len() < spec.len() {
+            spec[family.len()..]
+                .parse()
+                .map_err(|_| EditError::NoBlock(spec.into()))?
+        } else {
+            1
+        };
+        self.decode()
+            .blocks
+            .into_iter()
+            .flatten()
+            .filter(|b| b.block == family)
+            .nth(instance.saturating_sub(1))
+            .ok_or_else(|| EditError::NoBlock(spec.to_string()))
+    }
+
+    /// Body offset of live parameter `id` of a channel. A block stores its live
+    /// parameter list contiguously, starting 6 words before the channel values,
+    /// so channel A's ids 0..5 sit in the block header (confirmed on an FM3,
+    /// firmware 12, for 27 block families).
+    fn live_field(&self, block: &Block, channel: usize, id: u16) -> Result<usize, EditError> {
+        let (cols, rows) = (block.cols as usize, block.rows as usize);
+        if self.dump.model_id == body::MODEL_FM3
+            && body::fm3_block_size(block.block) != Some(cols * rows)
+        {
+            return Err(EditError::OldLayout(block.block.to_string()));
+        }
+        if channel >= rows {
+            return Err(EditError::OutOfRange("channel"));
+        }
+        if id as usize >= cols {
+            return Err(EditError::OutOfRange("parameter"));
+        }
+        Ok(block.params_offset - 12 + (channel * cols + id as usize) * 2)
+    }
+
+    /// Raw value of a live parameter id of a block's channel.
+    pub fn live_param(&self, spec: &str, channel: char, id: u16) -> Result<u16, EditError> {
+        let block = self.block_instance(spec)?;
+        Ok(u16_at(
+            &self.body,
+            self.live_field(&block, channel_index(channel)?, id)?,
+        ))
+    }
+
+    /// Sets a live parameter id of a block's channel to a raw value.
+    pub fn set_live_param(
+        &mut self,
+        spec: &str,
+        channel: char,
+        id: u16,
+        raw: u16,
+    ) -> Result<(), EditError> {
+        let block = self.block_instance(spec)?;
+        let off = self.live_field(&block, channel_index(channel)?, id)?;
+        put_u16(&mut self.body, off, raw);
+        Ok(())
+    }
+
+    /// A named parameter's raw value (see [`crate::params::find_param`]).
+    pub fn named_param(
+        &self,
+        spec: &str,
+        channel: char,
+        name: &str,
+    ) -> Result<(&'static Param, u16), EditError> {
+        let p = params::find_param(spec, name).map_err(EditError::Param)?;
+        Ok((p, self.live_param(spec, channel, p.id)?))
+    }
+
+    /// Sets a named parameter: a display value, a raw value, an ordinal for a
+    /// list, or a type name for the block's type. Returns the parameter and the
+    /// raw value written.
+    pub fn set_named_param(
+        &mut self,
+        spec: &str,
+        channel: char,
+        name: &str,
+        value: ParamValue<'_>,
+    ) -> Result<(&'static Param, u16), EditError> {
+        let p = params::find_param(spec, name).map_err(EditError::Param)?;
+        let family = spec.trim_end_matches(|c: char| c.is_ascii_digit());
+        let raw = match value {
+            ParamValue::Raw(r) => r,
+            ParamValue::Name(n) if p.is_type() => {
+                body::find_type(family, n).map_err(EditError::UnknownType)?
+            }
+            ParamValue::Name(_) => {
+                return Err(EditError::Param(format!("{} takes a number", p.symbol)));
+            }
+            ParamValue::Value(v) if p.is_discrete() => {
+                if v < 0.0 || v.fract() != 0.0 || v > u16::MAX as f64 {
+                    return Err(EditError::Param(format!(
+                        "{} is a list: give an ordinal (0, 1, 2...)",
+                        p.symbol
+                    )));
+                }
+                v as u16
+            }
+            ParamValue::Value(v) => p.to_raw(v).map_err(EditError::Param)?,
+        };
+        self.set_live_param(spec, channel, p.id, raw)?;
+        Ok((p, raw))
     }
 
     /// Delay time of a channel in milliseconds (parameter 2 on the FM3; raw = ms x 8.192).
