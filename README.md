@@ -9,7 +9,7 @@ platform supplying its own USB or file access.
 
 ## Status
 
-Steps 0 and 1 of the port: the file format and offline editing.
+Steps 0 to 2 of the port: the file format, offline editing, and the live protocol.
 
 | Part | State |
 |---|---|
@@ -19,7 +19,7 @@ Steps 0 and 1 of the port: the file format and offline editing.
 | Body decode: scene names, grid, blocks, per-channel types, per-scene channel and bypass, amp knobs, cab, modifiers, scene controllers | done |
 | Editing: names, scene names, slot target, block type by id or name, raw parameters, delay time, per-scene channel and bypass | done |
 | Amp transplant: amp and cab from another preset, scene map, the amp's modifiers | done |
-| Live protocol (parameter get/set, scenes, store, export) | later |
+| Live protocol: export, write a dump, switch, store, scene, block read, parameter set, channel and bypass (set and query) | done, tested on an FM3 |
 | Kotlin/Android, Swift, WebAssembly and Node bindings | later |
 
 Decoding matches the TypeScript implementation field for field on every
@@ -31,7 +31,7 @@ played on an FM3.
 
 ```
 crates/fractal-gen3       the library (no dependencies; optional `serde` feature)
-crates/fractal-gen3-cli   `fg3`, a command-line tool for testing
+crates/fractal-gen3-cli   `fg3`, a command-line tool, including USB access to a unit
 tools/gen-tables.mjs      regenerates src/tables.rs from the TypeScript tables
 tools/parity.mjs          compares this crate with the TypeScript decoder on real files
 ```
@@ -60,6 +60,38 @@ fg3 transplant base.syx donor.syx out.syx --scenes ABBCAACA --name "Lead" --slot
 # edits work on any preset
 fg3 edit in.syx out.syx --type Delay:B="Stereo Tape" --delay-ms B=375 --bypass Comp:3=on --scene-name 3=CHORUS
 ```
+
+## Live protocol
+
+`protocol` builds requests and parses answers; `device::Device` runs the
+conversation over any `Transport` (two methods: send bytes, receive with a
+timeout). The desktop CLI uses a USB serial port; on Android the app supplies
+a USB host connection.
+
+Every request gets an answer, observed on an FM3 (firmware 12): a dump write
+returns one result per frame (`64 <func> 00` when accepted; a bad chunk returns
+`01` and the footer then `12`, and nothing is written), switch and store echo
+their sub-action, channel and bypass report the resulting state. Each method
+waits for its answer, so a call that returns `Ok` was confirmed by the device.
+
+```sh
+fg3 device auto info
+fg3 device auto export 491 backup.syx
+fg3 device auto send edited.syx            # lands in the slot its header names
+fg3 device auto scene 2
+fg3 device auto channel Delay C
+fg3 device auto set-type Delay 6 5         # live parameter ids; delay type is 6
+fg3 device auto store 491
+FG3_TRACE=1 fg3 device auto read Delay     # print the raw traffic
+```
+
+Live parameter ids are not the stored column numbers. For the FM3 Delay the
+live list has the same 89 columns per channel, shifted by 6 (stored column 0,
+the type, is live id 6; stored column 2, the time, is live id 8).
+
+`device` uses `std::time::Instant`, which does not exist on
+`wasm32-unknown-unknown`; in a browser, drive `protocol` from an async
+WebSerial transport instead.
 
 ## Tests
 

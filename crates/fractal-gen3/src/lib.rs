@@ -13,7 +13,9 @@
 pub mod author;
 pub mod body;
 pub mod container;
+pub mod device;
 mod error;
+pub mod protocol;
 mod tables;
 
 pub use author::{EditError, Preset, TransplantReport};

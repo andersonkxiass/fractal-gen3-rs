@@ -5,10 +5,12 @@
 //!   fg3 edit <in.syx> <out.syx> [edits]           apply edits and write a new file
 //!   fg3 transplant <base> <donor> <out> [--scenes ABBCAACA] [edits]
 //!                                                 put the donor's amp and cab into the base
+//!   fg3 device PORT ...                           talk to a unit over USB, see `live::USAGE`
 //!
 //! Edits (repeatable): see `edit::USAGE`.
 
 mod edit;
+mod live;
 
 use std::process::ExitCode;
 
@@ -28,6 +30,7 @@ fn main() -> ExitCode {
             ("transplant", [base, donor, output, edits @ ..]) => {
                 edit::transplant(base, donor, output, edits)
             }
+            ("device", [port, rest @ ..]) => live::run(port, rest),
             _ => return usage(),
         },
         None => return usage(),
@@ -54,8 +57,9 @@ fn read(path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  fg3 decode|check <file.syx>\n  fg3 edit <in.syx> <out.syx> [edits]\n  \
-         fg3 transplant <base.syx> <donor.syx> <out.syx> [--scenes ABBCAACA] [edits]\n\n{}",
-        edit::USAGE
+         fg3 transplant <base.syx> <donor.syx> <out.syx> [--scenes ABBCAACA] [edits]\n\n{}\n\n{}",
+        edit::USAGE,
+        live::USAGE
     );
     ExitCode::from(2)
 }

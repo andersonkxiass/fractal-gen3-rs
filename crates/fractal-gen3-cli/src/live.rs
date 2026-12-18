@@ -1,0 +1,176 @@
+//! The `device` command: talks to a unit over its USB serial port.
+
+use std::time::Duration;
+
+use fractal_gen3::body::MODEL_FM3;
+use fractal_gen3::device::{Device, Transport};
+use fractal_gen3::protocol::effect_id;
+use fractal_gen3::{DecodedPreset, PresetDump};
+use serde_json::{Value, json};
+
+pub const USAGE: &str = "\
+device commands (PORT is a serial device path, or `auto`):
+  fg3 device PORT info                      current preset and scene
+  fg3 device PORT export SLOT OUT.syx       save a stored preset to a file
+  fg3 device PORT send FILE.syx             write a file where its header points
+  fg3 device PORT switch SLOT               load a stored preset
+  fg3 device PORT scene [1..8]              read or select the scene
+  fg3 device PORT read BLOCK [N]            all parameters of block instance N (default 1)
+  fg3 device PORT set-type BLOCK PID ORD    set a list parameter on the current channel
+  fg3 device PORT set-raw BLOCK PID RAW     set a continuous parameter (0..65534)
+  fg3 device PORT channel BLOCK [A..D]      read or set the channel the current scene uses
+  fg3 device PORT bypass BLOCK [on|off]     read or set bypass in the current scene
+  fg3 device PORT store SLOT                store the working buffer
+  fg3 device PORT raw FILE.syx              send bytes unchecked, list every reply (diagnostics)";
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// A serial port. With `FG3_TRACE` set, traffic is printed to stderr.
+struct Serial(Box<dyn serialport::SerialPort>, bool);
+
+fn trace(dir: &str, bytes: &[u8]) {
+    let hex: Vec<String> = bytes.iter().take(24).map(|b| format!("{b:02x}")).collect();
+    let more = if bytes.len() > 24 {
+        format!(" ... ({} bytes)", bytes.len())
+    } else {
+        String::new()
+    };
+    eprintln!("{dir} {}{more}", hex.join(" "));
+}
+
+impl Transport for Serial {
+    fn send(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.1 {
+            trace(">>", bytes);
+        }
+        self.0.write_all(bytes)?;
+        self.0.flush()
+    }
+
+    fn recv(&mut self, buf: &mut [u8], timeout: Duration) -> std::io::Result<usize> {
+        self.0.set_timeout(timeout.max(Duration::from_millis(1)))?;
+        match self.0.read(buf) {
+            Ok(n) => {
+                if self.1 && n > 0 {
+                    trace("<<", &buf[..n]);
+                }
+                Ok(n)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(0),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn open(port: &str) -> Res<Device<Serial>> {
+    let path = if port == "auto" {
+        serialport::available_ports()?
+            .into_iter()
+            .map(|p| p.port_name)
+            .find(|p| p.contains("usbmodem") || p.contains("ttyACM"))
+            .ok_or("no USB serial device found")?
+    } else {
+        port.to_string()
+    };
+    let sp = serialport::new(&path, 115_200)
+        .timeout(Duration::from_millis(50))
+        .open()?;
+    Ok(Device::new(
+        Serial(sp, std::env::var_os("FG3_TRACE").is_some()),
+        MODEL_FM3,
+    ))
+}
+
+/// A block family name, optionally with an instance: "Delay" or "Delay2".
+fn block_id(spec: &str) -> Res<u16> {
+    let (family, instance) = match spec.trim_end_matches(|c: char| c.is_ascii_digit()) {
+        f if f.len() < spec.len() => (f, spec[f.len()..].parse()?),
+        f => (f, 1),
+    };
+    effect_id(family, instance).ok_or_else(|| format!("unknown block {spec:?}").into())
+}
+
+fn slot(s: &str) -> Res<u16> {
+    let n: u16 = s.parse()?;
+    if n > 511 {
+        return Err(format!("slot {n} is outside 0..511").into());
+    }
+    Ok(n)
+}
+
+pub fn run(port: &str, args: &[String]) -> Res<Value> {
+    let mut d = open(port)?;
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(match a.as_slice() {
+        ["info"] => {
+            let (slot, name) = d.current_preset()?;
+            json!({ "slot": slot, "name": name, "scene": d.scene()? })
+        }
+        ["export", s, out] => {
+            let dump = d.export_preset(slot(s)?)?;
+            let bytes = dump.to_bytes();
+            std::fs::write(out, &bytes)?;
+            let p = DecodedPreset::from_dump(&dump)?;
+            json!({ "wrote": out, "bytes": bytes.len(), "name": p.preset_name, "crc_valid": p.crc_valid })
+        }
+        ["send", file] => {
+            let dump = PresetDump::parse(&std::fs::read(file)?)?;
+            let target = format!("{:?}", dump.target());
+            d.send_dump(&dump)?;
+            json!({ "sent": file, "target": target })
+        }
+        ["switch", s] => {
+            d.switch_preset(slot(s)?)?;
+            json!({ "switched": s.parse::<u16>()? })
+        }
+        ["scene"] => json!({ "scene": d.scene()? }),
+        ["scene", n] => json!({ "scene": d.set_scene(n.parse()?)? }),
+        ["read", block] | ["read", block, _] => {
+            let id = block_id(block)?;
+            let r = d.read_block(id)?;
+            json!({ "effect_id": id, "item_count": r.item_count, "values": r.values })
+        }
+        ["set-type", block, pid, ord] => {
+            let echo = d.set_param_ordinal(block_id(block)?, pid.parse()?, ord.parse()?)?;
+            json!({ "echo": echo })
+        }
+        ["set-raw", block, pid, raw] => {
+            let echo = d.set_param_raw(block_id(block)?, pid.parse()?, raw.parse()?)?;
+            json!({ "echo": echo })
+        }
+        ["channel", block] => {
+            let c = d.channel(block_id(block)?)?;
+            json!({ "channel": "ABCD".chars().nth(c as usize).map(String::from).unwrap_or(c.to_string()) })
+        }
+        ["bypass", block] => json!({ "bypassed": d.bypassed(block_id(block)?)? }),
+        ["channel", block, ch] => {
+            let c = "ABCD"
+                .find(ch.to_ascii_uppercase().as_str())
+                .ok_or("channel must be A..D")?;
+            d.set_channel(block_id(block)?, c as u8)?;
+            json!({ "channel": ch })
+        }
+        ["bypass", block, state @ ("on" | "off")] => {
+            d.set_bypass(block_id(block)?, *state == "on")?;
+            json!({ "bypass": state })
+        }
+        ["raw", file] => {
+            let replies = d.send_raw(&std::fs::read(file)?, Duration::from_millis(1500))?;
+            let hex: Vec<String> = replies
+                .iter()
+                .map(|f| {
+                    f.iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            json!({ "sent": file, "replies": hex })
+        }
+        ["store", s] => {
+            d.store_preset(slot(s)?)?;
+            json!({ "stored": s.parse::<u16>()? })
+        }
+        _ => return Err(USAGE.into()),
+    })
+}

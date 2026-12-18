@@ -218,6 +218,14 @@ const EFFECT_BASES: &[(u16, &str)] = &[
     (191, "Multiplexer"),
 ];
 
+/// Effect id of a block family's first instance, e.g. "Delay" -> 70.
+pub fn effect_base(family: &str) -> Option<u16> {
+    EFFECT_BASES
+        .iter()
+        .find(|(_, n)| *n == family)
+        .map(|(b, _)| *b)
+}
+
 /// Display name of an effect id, e.g. 58 -> "Amp 1", 119 -> "Drive 2".
 pub fn effect_name(eid: u16) -> Option<String> {
     if let Some((_, name)) = EFFECT_BASES.iter().find(|(base, _)| *base == eid) {
