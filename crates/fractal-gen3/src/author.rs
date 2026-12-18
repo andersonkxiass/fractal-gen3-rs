@@ -12,6 +12,14 @@ use crate::{DecodedPreset, Error, PresetBody, PresetDump, RawPatch, Target};
 
 /// Body offset of the scene names: 8 fields of 32 bytes.
 const SCENE_NAMES_OFFSET: usize = 4;
+/// The Controllers block (LFOs, ADSRs, scene controllers) of an FM3 preset saved
+/// by firmware 12: header offset and shape.
+const CONTROLLERS_OFFSET: usize = 464;
+const CONTROLLERS_SHAPE: (u16, u16) = (130, 4);
+/// Live ids of the 4 scene controllers' values, 8 scenes each.
+const SCENE_CONTROLLER_IDS: std::ops::Range<u16> = 72..104;
+/// Live ids of the Output block's 8 scene levels.
+const OUTPUT_SCENE_LEVEL_IDS: std::ops::Range<u16> = 18..26;
 const SCENE_NAME_LEN: usize = 32;
 /// The preset name keeps at least one NUL in its field.
 const PRESET_NAME_MAX: usize = RAW_PATCH_NAME_LEN - 1;
@@ -306,6 +314,84 @@ impl Preset {
         let off = Self::param_field(&block, channel_index(channel)?, param)?;
         put_u16(&mut self.body, off, raw);
         Ok(())
+    }
+
+    // ── scene order ────────────────────────────────────────────────────
+
+    /// Rearranges the scenes: scene `n` becomes what scene `order[n - 1]` was.
+    /// A scene takes along its name, each block's channel and bypass state, its
+    /// Output level and its 4 scene controller values. Needs a preset saved by
+    /// firmware 12 (checked through the Output and Controllers blocks).
+    pub fn reorder_scenes(&mut self, order: [usize; 8]) -> Result<(), EditError> {
+        let mut seen = [false; 8];
+        for &s in &order {
+            let i = scene_index(s)?;
+            if std::mem::replace(&mut seen[i], true) {
+                return Err(EditError::OutOfRange("scene order (each scene once)"));
+            }
+        }
+        let from = order.map(|s| s - 1);
+
+        // Every group of 8 per-scene words, found before anything changes.
+        let mut groups: Vec<[usize; 8]> = Vec::new();
+        for block in self.decode().blocks.into_iter().flatten() {
+            groups.push(std::array::from_fn(|i| {
+                Self::scene_channel_field(&block, i)
+            }));
+            groups.push(std::array::from_fn(|i| block.offset + (7 + i) * 2));
+        }
+        let output = self.block_instance("Output")?;
+        for row in 0..output.rows as usize {
+            let ids: Vec<u16> = OUTPUT_SCENE_LEVEL_IDS.collect();
+            let mut g = [0; 8];
+            for (i, &id) in ids.iter().enumerate() {
+                g[i] = self.live_field(&output, row, id)?;
+            }
+            groups.push(g);
+        }
+        let (cols, rows) = CONTROLLERS_SHAPE;
+        let c = CONTROLLERS_OFFSET;
+        if self.body.len() < c + 34
+            || u16_at(&self.body, c + 30) != cols
+            || u16_at(&self.body, c + 32) != rows
+        {
+            return Err(EditError::OldLayout("Controllers".into()));
+        }
+        let params = c + BLOCK_HEADER_WORDS * 2;
+        for row in 0..rows as usize {
+            for ctl in 0..4u16 {
+                groups.push(std::array::from_fn(|i| {
+                    let id = (SCENE_CONTROLLER_IDS.start + ctl * 8 + i as u16) as usize;
+                    params - 12 + (row * cols as usize + id) * 2
+                }));
+            }
+        }
+
+        for g in groups {
+            let old = g.map(|o| u16_at(&self.body, o));
+            for i in 0..8 {
+                put_u16(&mut self.body, g[i], old[from[i]]);
+            }
+        }
+        let names: Vec<Vec<u8>> = (0..8)
+            .map(|i| {
+                self.body[SCENE_NAMES_OFFSET + i * SCENE_NAME_LEN..][..SCENE_NAME_LEN].to_vec()
+            })
+            .collect();
+        for i in 0..8 {
+            self.body[SCENE_NAMES_OFFSET + i * SCENE_NAME_LEN..][..SCENE_NAME_LEN]
+                .copy_from_slice(&names[from[i]]);
+        }
+        Ok(())
+    }
+
+    /// Moves scene `from` to position `to`, shifting the scenes between them.
+    pub fn move_scene(&mut self, from: usize, to: usize) -> Result<(), EditError> {
+        let (f, t) = (scene_index(from)?, scene_index(to)?);
+        let mut order: Vec<usize> = (1..=8).collect();
+        let s = order.remove(f);
+        order.insert(t, s);
+        self.reorder_scenes(order.try_into().expect("8 scenes"))
     }
 
     // ── live parameters ────────────────────────────────────────────────

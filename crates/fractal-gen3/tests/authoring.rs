@@ -410,3 +410,92 @@ fn named_values_check_their_range_and_layout() {
         Err(EditError::OldLayout(_))
     ));
 }
+
+// ── scene order ────────────────────────────────────────────────────────
+
+/// A firmware-12 shaped body: Controllers at 464, then a Delay and an Output
+/// block with per-scene channels, bypass states and Output scene levels.
+fn scene_preset() -> Preset {
+    let mut body = vec![0u8; 0x3000];
+    // Grid cells (effect id, input rows) at 0x104: Delay, then Output, in row 1.
+    let output_id = fractal_gen3::protocol::effect_id("Output", 1).unwrap();
+    for (col, eid) in [(0usize, 70u16), (1, output_id)] {
+        put(&mut body, 0x104 + col * 4 * 2 * 2, eid);
+        put(&mut body, 0x104 + col * 4 * 2 * 2 + 2, 1);
+    }
+    put(&mut body, 464 + 30, 130);
+    put(&mut body, 464 + 32, 4);
+    let ctrl_params = 464 + 46;
+    for s in 0..8 {
+        let name = format!("Scene {}", s + 1);
+        body[4 + s * 32..][..name.len()].copy_from_slice(name.as_bytes());
+        for c in 0..4 {
+            put(
+                &mut body,
+                ctrl_params - 12 + (72 + c * 8 + s) * 2,
+                1000 * (c as u16 + 1) + s as u16,
+            );
+        }
+    }
+    let pos = put_block(&mut body, 0x1300, 25, 1, [0; 8], [false; 8]);
+    let pos = put_block(&mut body, pos, 25, 1, [0; 8], [false; 8]);
+    let delay = pos;
+    let pos = put_block(
+        &mut body,
+        pos,
+        89,
+        4,
+        [0, 1, 2, 3, 0, 1, 2, 3],
+        [true, false, true, false, false, false, false, true],
+    );
+    let _ = delay;
+    let output = pos;
+    put_block(&mut body, pos, 26, 4, [0; 8], [false; 8]);
+    for s in 0..8 {
+        put(&mut body, output + 46 - 12 + (18 + s) * 2, 100 + s as u16); // channel A scene levels
+    }
+    Preset::from_dump(dump_from_body(&body)).unwrap()
+}
+
+#[test]
+fn moving_a_scene_takes_everything_of_it_along() {
+    let mut p = scene_preset();
+    p.move_scene(4, 1).unwrap();
+    let order = [4, 1, 2, 3, 5, 6, 7, 8];
+    let d = reread(&p);
+    let names = d.body.scene_names.clone().unwrap();
+    let blocks = d.body.blocks.unwrap();
+    let delay = blocks.iter().find(|b| b.block == "Delay").unwrap();
+    let was_channels = [0u16, 1, 2, 3, 0, 1, 2, 3];
+    let was_bypass = [true, false, true, false, false, false, false, true];
+    for (new, &old) in order.iter().enumerate() {
+        assert_eq!(names[new], format!("Scene {old}"));
+        assert_eq!(delay.scene_channels.unwrap()[new], was_channels[old - 1]);
+        assert_eq!(delay.scene_bypass.unwrap()[new], was_bypass[old - 1]);
+        assert_eq!(
+            p.live_param("Output", 'A', 18 + new as u16).unwrap(),
+            100 + old as u16 - 1
+        );
+        let w = |o: usize| u16::from_le_bytes([p.body()[o], p.body()[o + 1]]);
+        assert_eq!(
+            w(464 + 46 - 12 + (72 + 8 + new) * 2),
+            2000 + old as u16 - 1,
+            "controller 2"
+        );
+    }
+    // Moving it back restores the file exactly.
+    let before = scene_preset().to_syx().unwrap();
+    p.move_scene(1, 4).unwrap();
+    assert_eq!(p.to_syx().unwrap(), before);
+}
+
+#[test]
+fn scene_order_must_be_a_permutation_of_a_current_layout() {
+    let mut p = scene_preset();
+    assert!(p.reorder_scenes([1, 1, 2, 3, 4, 5, 6, 7]).is_err());
+    assert!(p.reorder_scenes([0, 1, 2, 3, 4, 5, 6, 7]).is_err());
+    assert!(matches!(
+        base().move_scene(2, 1),
+        Err(EditError::NoBlock(_)) | Err(EditError::OldLayout(_))
+    ));
+}

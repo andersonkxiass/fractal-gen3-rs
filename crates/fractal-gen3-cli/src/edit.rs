@@ -9,6 +9,8 @@ edits:
   --slot N | --edit-buffer         where the file is written when sent
   --scene-name S=TEXT              scene 1..8 name
   --type BLOCK:CH=NAME|ID          block type of channel A..D, e.g. Delay:B=\"Stereo Tape\"
+  --move-scene FROM:TO             move a scene to another position, with its name,
+                                   channels, bypass states, level and controller values
   --set BLOCK:CH:PARAM=VALUE       a parameter by name, in display units (a type name for types),
                                    e.g. Amp:A:bass=6.5, Delay:B:type=\"Stereo Tape\" (see fg3 params)
   --param BLOCK:CH:P=RAW           raw value of stored column P (live id - 6)
@@ -70,6 +72,11 @@ fn apply_edits(preset: &mut Preset, args: &[String]) -> Res<Vec<String>> {
                 };
                 let name = fractal_gen3::body::type_name(block, id).unwrap_or("?");
                 log.push(format!("{block} {ch} type {id} {name}"));
+            }
+            "--move-scene" => {
+                let (from, to) = split_once(value, ':', flag)?;
+                preset.move_scene(from.parse()?, to.parse()?)?;
+                log.push(format!("scene {from} moved to {to}"));
             }
             "--set" => {
                 let (lhs, v) = split_once(value, '=', flag)?;

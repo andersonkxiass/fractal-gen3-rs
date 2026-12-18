@@ -174,13 +174,15 @@ pub fn list() -> Value {
         tool(
             "preset_edit",
             "Edits a .syx file offline and writes the result to `output`. Never touches the unit. \
-             Edits apply in this order: name, slot, scene_names, types, values, params, delay_ms, scene_channels, scene_bypass. \
+             Edits apply in this order: name, slot, scene_order, scene_names, types, values, params, delay_ms, scene_channels, scene_bypass. \
+             `scene_order` [s1..s8] rearranges scenes: new scene n is old scene s_n, with its name, channels, bypass, level and controllers. \
              `values` sets parameters by name, as fm3_set_param does live.",
             json!({
                 "input": path,
                 "output": path,
                 "name": { "type": "string", "maxLength": 31 },
                 "slot": { "description": "Destination slot when the file is sent, or \"edit_buffer\"", "oneOf": [slot, { "const": "edit_buffer" }] },
+                "scene_order": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 8 }, "minItems": 8, "maxItems": 8 },
                 "scene_names": { "type": "object", "description": "Scene number (1..8) to name", "additionalProperties": { "type": "string" } },
                 "types": { "type": "array", "items": { "type": "object", "properties": {
                     "block": block, "channel": channel,
@@ -790,6 +792,15 @@ fn apply_edits(p: &mut Preset, args: &Value) -> Result<Vec<String>, String> {
             log.push(format!("target slot {slot}"));
         }
         _ => {}
+    }
+    if let Some(order) = args.get("scene_order") {
+        let order: Vec<usize> = serde_json::from_value(order.clone())
+            .map_err(|_| "scene_order must be 8 scene numbers")?;
+        let order: [usize; 8] = order
+            .try_into()
+            .map_err(|_| "scene_order must list all 8 scenes")?;
+        e(p.reorder_scenes(order))?;
+        log.push(format!("scene order {order:?}"));
     }
     if let Some(Value::Object(names)) = args.get("scene_names") {
         for (scene, name) in names {

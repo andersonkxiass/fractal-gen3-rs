@@ -224,6 +224,22 @@ Looper blocks. Read one block per run: stepping through every list of every
 block in one fast run once left an FM3 unresponsive over USB until it was
 powered off; one block at a time, paced, it worked through all of them.
 
+### Scene order
+
+`Preset::move_scene(from, to)` and `reorder_scenes` rearrange the scenes of a
+preset saved by firmware 12. A scene takes along its name, the channel and
+bypass state of every block, its Output level (Output ids 18..25) and its
+values of the 4 scene controllers (Controllers block, ids 72..103, stored at
+byte 464). `fg3 edit --move-scene 4:1` and `preset_edit` `scene_order` use it.
+
+Checked on an FM3: a preset with a different name, level and controller value
+in every scene, written to a slot as is and then with scene 4 moved to 1, read
+back 216 of 216 per-scene values (channels and bypass states per scene, levels,
+controllers) where they were expected; checked against the unmoved order, 35
+differed. Scene MIDI messages (effect 190) are not part of a preset on the FM3:
+a message set and stored stayed when another preset was loaded, so they do not
+move with a scene.
+
 ## FM3 Remote (apps/)
 
 A Kotlin Multiplatform app on top of the Rust library. One screen, shared by
