@@ -10,11 +10,13 @@
 //! println!("{} ({} blocks)", preset.preset_name, preset.body.blocks.as_ref().map_or(0, Vec::len));
 //! ```
 
+pub mod author;
 pub mod body;
 pub mod container;
 mod error;
 mod tables;
 
+pub use author::{EditError, Preset, TransplantReport};
 pub use body::{PresetBody, decode_body};
 pub use container::{PresetDump, RawPatch, Target};
 pub use error::Error;

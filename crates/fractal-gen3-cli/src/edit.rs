@@ -1,0 +1,178 @@
+//! The `edit` and `transplant` commands.
+
+use fractal_gen3::{Preset, Target};
+use serde_json::{Value, json};
+
+pub const USAGE: &str = "\
+edits:
+  --name TEXT                      preset name
+  --slot N | --edit-buffer         where the file is written when sent
+  --scene-name S=TEXT              scene 1..8 name
+  --type BLOCK:CH=NAME|ID          block type of channel A..D, e.g. Delay:B=\"Stereo Tape\"
+  --param BLOCK:CH:P=RAW           raw value of parameter column P
+  --delay-ms CH=MS                 delay time of a channel
+  --channel BLOCK:S=CH             channel the block uses in scene S
+  --bypass BLOCK:S=on|off          bypass the block in scene S (on = bypassed)";
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn split_once<'a>(s: &'a str, sep: char, what: &str) -> Res<(&'a str, &'a str)> {
+    s.split_once(sep)
+        .ok_or_else(|| format!("{what}: expected '{sep}' in \"{s}\"").into())
+}
+
+fn one_char(s: &str, what: &str) -> Res<char> {
+    let mut it = s.chars();
+    match (it.next(), it.next()) {
+        (Some(c), None) => Ok(c),
+        _ => Err(format!("{what}: expected one letter, got \"{s}\"").into()),
+    }
+}
+
+/// Applies edit flags in order and returns a log of what changed.
+fn apply_edits(preset: &mut Preset, args: &[String]) -> Res<Vec<String>> {
+    let mut log = Vec::new();
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        if flag == "--edit-buffer" {
+            preset.set_target(Target::EditBuffer);
+            log.push("target edit buffer".into());
+            continue;
+        }
+        let value = it.next().ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--name" => {
+                preset.set_name(value);
+                log.push(format!("name {:?}", preset.name()));
+            }
+            "--slot" => {
+                let slot: u16 = value.parse()?;
+                preset.set_target(Target::Slot(slot));
+                log.push(format!("target slot {slot}"));
+            }
+            "--scene-name" => {
+                let (scene, name) = split_once(value, '=', flag)?;
+                preset.set_scene_name(scene.parse()?, name)?;
+                log.push(format!("scene {scene} name {name:?}"));
+            }
+            "--type" => {
+                let (lhs, ty) = split_once(value, '=', flag)?;
+                let (block, ch) = split_once(lhs, ':', flag)?;
+                let ch = one_char(ch, flag)?;
+                let id = match ty.parse::<u16>() {
+                    Ok(id) => {
+                        preset.set_block_type(block, ch, id)?;
+                        id
+                    }
+                    Err(_) => preset.set_block_type_by_name(block, ch, ty)?,
+                };
+                let name = fractal_gen3::body::type_name(block, id).unwrap_or("?");
+                log.push(format!("{block} {ch} type {id} {name}"));
+            }
+            "--param" => {
+                let (lhs, raw) = split_once(value, '=', flag)?;
+                let mut parts = lhs.split(':');
+                let (Some(block), Some(ch), Some(p), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(format!("{flag}: expected BLOCK:CH:P=RAW").into());
+                };
+                preset.set_param(block, one_char(ch, flag)?, p.parse()?, raw.parse()?)?;
+                log.push(format!("{block} {ch} param {p} = {raw}"));
+            }
+            "--delay-ms" => {
+                let (ch, ms) = split_once(value, '=', flag)?;
+                preset.set_delay_time_ms(one_char(ch, flag)?, ms.parse()?)?;
+                log.push(format!("Delay {ch} time {ms} ms"));
+            }
+            "--channel" => {
+                let (lhs, ch) = split_once(value, '=', flag)?;
+                let (block, scene) = split_once(lhs, ':', flag)?;
+                preset.set_scene_channel(block, scene.parse()?, one_char(ch, flag)?)?;
+                log.push(format!("{block} scene {scene} channel {ch}"));
+            }
+            "--bypass" => {
+                let (lhs, state) = split_once(value, '=', flag)?;
+                let (block, scene) = split_once(lhs, ':', flag)?;
+                let bypassed = match state {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("{flag}: expected on or off").into()),
+                };
+                preset.set_scene_bypass(block, scene.parse()?, bypassed)?;
+                log.push(format!("{block} scene {scene} bypass {state}"));
+            }
+            _ => return Err(format!("unknown option {flag}\n{USAGE}").into()),
+        }
+    }
+    Ok(log)
+}
+
+fn write(preset: &Preset, output: &str, log: Vec<String>, extra: Value) -> Res<Value> {
+    let bytes = preset.to_syx()?;
+    std::fs::write(output, &bytes).map_err(|e| format!("cannot write {output}: {e}"))?;
+    let check = fractal_gen3::DecodedPreset::from_syx(&bytes)?;
+    Ok(json!({
+        "wrote": output,
+        "bytes": bytes.len(),
+        "target": format!("{:?}", preset.target()),
+        "name": check.preset_name,
+        "crc_valid": check.crc_valid,
+        "edits": log,
+        "result": extra,
+    }))
+}
+
+pub fn edit(input: &str, output: &str, args: &[String]) -> Res<Value> {
+    let mut preset = Preset::from_syx(&crate::read(input)?)?;
+    let log = apply_edits(&mut preset, args)?;
+    write(&preset, output, log, Value::Null)
+}
+
+pub fn transplant(base: &str, donor: &str, output: &str, args: &[String]) -> Res<Value> {
+    let mut preset = Preset::from_syx(&crate::read(base)?)?;
+    let donor = Preset::from_syx(&crate::read(donor)?)?;
+
+    let mut rest = args.to_vec();
+    let scenes = match rest.iter().position(|a| a == "--scenes") {
+        Some(i) => {
+            let map = rest
+                .get(i + 1)
+                .ok_or("--scenes needs 8 letters A-D")?
+                .clone();
+            rest.drain(i..i + 2);
+            let chans: Vec<u16> = map
+                .chars()
+                .map(|c| "ABCD".find(c.to_ascii_uppercase()).map(|i| i as u16))
+                .collect::<Option<_>>()
+                .ok_or("--scenes needs 8 letters A-D")?;
+            Some(<[u16; 8]>::try_from(chans).map_err(|_| "--scenes needs 8 letters A-D")?)
+        }
+        None => None,
+    };
+
+    let report = preset.transplant_amp(&donor, scenes)?;
+    let log = apply_edits(&mut preset, &rest)?;
+    let amp = preset.block("Amp")?;
+    let ch_a = amp
+        .channels
+        .as_ref()
+        .and_then(|c| c.first())
+        .and_then(|c| c.type_name);
+    let scenes: String = report
+        .scene_channels
+        .iter()
+        .map(|&c| (b'A' + c as u8) as char)
+        .collect();
+    write(
+        &preset,
+        output,
+        log,
+        json!({
+            "amp_channel_a": ch_a,
+            "scene_channels": scenes,
+            "cleared_amp_modifiers": report.cleared_modifiers,
+            "copied_amp_modifiers": report.copied_modifiers,
+        }),
+    )
+}

@@ -145,6 +145,40 @@ pub fn type_name(block: &str, id: u16) -> Option<&'static str> {
         .map(|i| table[i].1)
 }
 
+/// All named types of a block family, sorted by id.
+pub fn type_names(block: &str) -> &'static [(u16, &'static str)] {
+    tables::table(block).unwrap_or(&[])
+}
+
+/// Resolves a type name: an exact match (case ignored), else a unique substring.
+pub fn find_type(block: &str, query: &str) -> Result<u16, String> {
+    let names = type_names(block);
+    if names.is_empty() {
+        return Err("no type names for this block".into());
+    }
+    let q = query.trim().to_lowercase();
+    if let Some(&(id, _)) = names.iter().find(|(_, n)| n.to_lowercase() == q) {
+        return Ok(id);
+    }
+    let hits: Vec<_> = names
+        .iter()
+        .filter(|(_, n)| n.to_lowercase().contains(&q))
+        .collect();
+    match hits.as_slice() {
+        [(id, _)] => Ok(*id),
+        [] => Err(format!("no type matching \"{query}\"")),
+        _ => Err(format!(
+            "\"{query}\" matches {}: {}",
+            hits.len(),
+            hits.iter()
+                .take(8)
+                .map(|(i, n)| format!("{i} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
 /// Effect ids of the first instance of each block family; instances 2..4 follow.
 const EFFECT_BASES: &[(u16, &str)] = &[
     (37, "Input"),

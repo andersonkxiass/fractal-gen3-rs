@@ -1,0 +1,325 @@
+//! Offline editing, checked by decoding the result.
+
+mod common;
+
+use common::{dump_from_body, put, put_block};
+use fractal_gen3::body::{CHANNEL_LETTERS, find_type};
+use fractal_gen3::{DecodedPreset, EditError, Preset, Target};
+
+const MOD_TABLE: usize = 0x240 + 502 * 2;
+const MOD_ENTRY: usize = 48 * 2;
+
+fn modifier_word(body: &[u8], entry: usize, word: usize) -> u16 {
+    let off = MOD_TABLE + entry * MOD_ENTRY + word * 2;
+    u16::from_le_bytes([body[off], body[off + 1]])
+}
+
+fn set_modifier(body: &mut [u8], entry: usize, source: u16, target: u16, param: u16) {
+    let e = MOD_TABLE + entry * MOD_ENTRY;
+    put(body, e + 4, source);
+    put(body, e + 20, target);
+    put(body, e + 22, param);
+    put(body, e + 30, 0x1111 * (entry as u16 + 1)); // stands for the rest of the entry
+}
+
+/// An FM3 body with Amp, Cab, Delay, Drive and Comp. `amp_types` sets the amp
+/// type of channels A..D; `amp_mods` lists (entry, source, param) amp modifiers;
+/// `fillers` inserts small blocks before the amp, moving it.
+fn preset(
+    amp_types: [u16; 4],
+    cab_id: u16,
+    amp_mods: &[(usize, u16, u16)],
+    fillers: usize,
+) -> Preset {
+    let mut body = vec![0u8; 0x3000];
+    for e in 0..12 {
+        put(&mut body, MOD_TABLE + e * MOD_ENTRY, 25); // marker
+        put(
+            &mut body,
+            MOD_TABLE + e * MOD_ENTRY + 27 * 2,
+            100 + e as u16,
+        ); // slot index
+    }
+    set_modifier(&mut body, 0, 51, 58, 5); // Control Switch 2 -> Amp
+    set_modifier(&mut body, 1, 1, 70, 3); // LFO 1A -> Delay
+    for &(entry, source, param) in amp_mods {
+        set_modifier(&mut body, entry, source, 58, param);
+    }
+
+    let mut pos = put_block(&mut body, 0x1300, 25, 1, [0; 8], [false; 8]);
+    pos = put_block(&mut body, pos, 25, 1, [0; 8], [false; 8]);
+    for _ in 0..fillers {
+        pos = put_block(&mut body, pos, 2, 1, [0; 8], [false; 8]); // Send
+    }
+    let amp = pos;
+    pos = put_block(&mut body, pos, 144, 4, [0, 0, 1, 1, 2, 2, 3, 3], [true; 8]);
+    for (ch, t) in amp_types.iter().enumerate() {
+        put(&mut body, amp + 46 + ch * 144 * 2, *t);
+        put(&mut body, amp + 46 + ch * 144 * 2 + 2, 0x8000 + ch as u16); // drive knob
+    }
+    let cab = pos;
+    pos = put_block(&mut body, pos, 106, 4, [0; 8], [true; 8]);
+    put(&mut body, cab + 42, cab_id);
+    pos = put_block(&mut body, pos, 89, 4, [0; 8], [false; 8]); // Delay
+    pos = put_block(&mut body, pos, 44, 4, [0; 8], [false; 8]); // Drive
+    put_block(&mut body, pos, 37, 4, [0; 8], [false; 8]); // Comp
+    Preset::from_dump(dump_from_body(&body)).unwrap()
+}
+
+fn base() -> Preset {
+    preset([10, 10, 10, 10], 7, &[], 0)
+}
+
+fn donor() -> Preset {
+    preset([326, 327, 328, 329], 42, &[(4, 52, 12), (5, 53, 20)], 0)
+}
+
+fn reread(p: &Preset) -> DecodedPreset {
+    DecodedPreset::from_syx(&p.to_syx().unwrap()).unwrap()
+}
+
+fn block<'a>(d: &'a DecodedPreset, family: &str) -> &'a fractal_gen3::body::Block {
+    d.body
+        .blocks
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|b| b.block == family)
+        .unwrap()
+}
+
+#[test]
+fn unedited_preset_rebuilds_unchanged() {
+    let p = base();
+    assert_eq!(Preset::from_syx(&p.to_syx().unwrap()).unwrap(), p);
+}
+
+#[test]
+fn block_types_read_back_on_every_channel() {
+    let mut p = base();
+    for (family, ids) in [
+        ("Amp", [326u16, 1, 2, 3]),
+        ("Delay", [5, 18, 3, 0]),
+        ("Drive", [26, 14, 39, 35]),
+        ("Comp", [8, 0, 7, 4]),
+    ] {
+        for (ch, id) in CHANNEL_LETTERS.iter().zip(ids) {
+            p.set_block_type(family, *ch, id).unwrap();
+        }
+        let d = reread(&p);
+        let got: Vec<u16> = block(&d, family)
+            .channels
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|c| c.type_id.unwrap())
+            .collect();
+        assert_eq!(got, ids, "{family}");
+    }
+}
+
+#[test]
+fn types_resolve_by_name() {
+    let mut p = base();
+    assert_eq!(
+        p.set_block_type_by_name("Delay", 'B', "stereo tape")
+            .unwrap(),
+        5
+    );
+    assert_eq!(p.set_block_type_by_name("Drive", 'A', "Zen").unwrap(), 26);
+    assert!(find_type("Delay", "Stereo").is_err(), "ambiguous");
+    assert!(find_type("Delay", "no such delay").is_err());
+    let d = reread(&p);
+    assert_eq!(
+        block(&d, "Delay").channels.as_ref().unwrap()[1].type_name,
+        Some("Stereo Tape")
+    );
+    assert_eq!(block(&d, "Drive").type_name, Some("Zen Master"));
+}
+
+#[test]
+fn names_target_and_scene_state_read_back() {
+    let mut p = base();
+    p.set_name("Worship Lead");
+    p.set_scene_name(3, "REFRAO").unwrap();
+    p.set_target(Target::Slot(494));
+    p.set_scene_channel("Delay", 1, 'C').unwrap();
+    p.set_scene_channel("Delay", 8, 'D').unwrap();
+    p.set_scene_bypass("Comp", 3, true).unwrap();
+    p.set_delay_time_ms('B', 375.0).unwrap();
+
+    let bytes = p.to_syx().unwrap();
+    let d = DecodedPreset::from_syx(&bytes).unwrap();
+    assert!(d.crc_valid);
+    assert_eq!(d.preset_name, "Worship Lead");
+    assert_eq!(d.body.scene_names.as_ref().unwrap()[2], "REFRAO");
+    assert_eq!(
+        Preset::from_syx(&bytes).unwrap().target(),
+        Target::Slot(494)
+    );
+    let delay = block(&d, "Delay");
+    assert_eq!(delay.scene_channels.unwrap()[0], 2);
+    assert_eq!(delay.scene_channels.unwrap()[7], 3);
+    assert_eq!(
+        block(&d, "Comp").scene_bypass.unwrap(),
+        [false, false, true, false, false, false, false, false]
+    );
+    assert_eq!(p.param("Delay", 'B', 2).unwrap(), 3072);
+}
+
+#[test]
+fn long_names_are_cut_to_their_fields() {
+    let mut p = base();
+    p.set_name(&"x".repeat(40));
+    p.set_scene_name(1, &"y".repeat(40)).unwrap();
+    let d = reread(&p);
+    assert_eq!(d.preset_name.len(), 31);
+    assert_eq!(d.body.scene_names.as_ref().unwrap()[0].len(), 32);
+    assert_eq!(
+        d.body.scene_names.as_ref().unwrap()[1],
+        "",
+        "scene 2 untouched"
+    );
+}
+
+#[test]
+fn bad_arguments_are_refused() {
+    let mut p = base();
+    assert_eq!(
+        p.set_scene_bypass("Comp", 9, true),
+        Err(EditError::OutOfRange("scene"))
+    );
+    assert_eq!(
+        p.set_scene_channel("Comp", 1, 'E'),
+        Err(EditError::OutOfRange("channel"))
+    );
+    assert_eq!(
+        p.set_param("Delay", 'A', 89, 0),
+        Err(EditError::OutOfRange("parameter"))
+    );
+    assert!(matches!(
+        p.set_block_type("Reverb", 'A', 1),
+        Err(EditError::NoBlock(_))
+    ));
+    assert!(matches!(
+        p.set_block_type("Cab", 'A', 1),
+        Err(EditError::NoTypeField(_))
+    ));
+}
+
+#[test]
+fn transplant_moves_amp_cab_and_amp_modifiers() {
+    let mut p = base();
+    let before = p.body().to_vec();
+    let report = p
+        .transplant_amp(&donor(), Some([0, 1, 1, 2, 0, 0, 3, 0]))
+        .unwrap();
+    assert_eq!((report.cleared_modifiers, report.copied_modifiers), (1, 3));
+
+    let d = reread(&p);
+    let amp = block(&d, "Amp");
+    let types: Vec<u16> = amp
+        .channels
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|c| c.type_id.unwrap())
+        .collect();
+    assert_eq!(types, [326, 327, 328, 329]);
+    assert_eq!(amp.scene_channels, Some([0, 1, 1, 2, 0, 0, 3, 0]));
+    assert_eq!(amp.scene_bypass, Some([false; 8]), "engaged in every scene");
+    let cab = block(&d, "Cab");
+    assert_eq!(cab.cab1, Some(42));
+    assert_eq!(cab.scene_channels, amp.scene_channels);
+
+    let body = p.body();
+    // The base's amp modifier (entry 0) was cleared; the donor's three went to the
+    // first free entries, 0, 2 and 3, keeping the base's slot indexes.
+    let copied: Vec<(u16, u16, u16)> = (0..12)
+        .filter(|&e| modifier_word(body, e, 10) == 58)
+        .map(|e| {
+            (
+                modifier_word(body, e, 2),
+                modifier_word(body, e, 27),
+                modifier_word(body, e, 15),
+            )
+        })
+        .collect();
+    assert_eq!(
+        copied,
+        [(51, 100, 0x1111), (52, 102, 0x5555), (53, 103, 0x6666)]
+    );
+    // The delay modifier is untouched.
+    assert_eq!(
+        (modifier_word(body, 1, 2), modifier_word(body, 1, 10)),
+        (1, 70)
+    );
+
+    // Nothing outside the amp/cab span and the modifier table changed.
+    let amp_start = amp.offset - 2;
+    let cab_end = cab.offset + (23 + 106 * 4) * 2;
+    let mods = MOD_TABLE..MOD_TABLE + 12 * MOD_ENTRY;
+    for (i, (a, b)) in before.iter().zip(body).enumerate() {
+        if !(amp_start..cab_end).contains(&i) && !mods.contains(&i) {
+            assert_eq!(a, b, "byte {i} changed");
+        }
+    }
+}
+
+#[test]
+fn cleared_modifiers_keep_marker_and_slot_index() {
+    let mut p = base();
+    let mut plain = donor();
+    for e in [0, 4, 5] {
+        let off = MOD_TABLE + e * MOD_ENTRY + 20;
+        plain.body_mut()[off..off + 2].copy_from_slice(&0u16.to_le_bytes()); // no amp modifiers
+    }
+    let report = p.transplant_amp(&plain, None).unwrap();
+    assert_eq!((report.cleared_modifiers, report.copied_modifiers), (1, 0));
+    let body = p.body();
+    assert_eq!(
+        (
+            modifier_word(body, 0, 2),
+            modifier_word(body, 0, 10),
+            modifier_word(body, 0, 15)
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        (modifier_word(body, 0, 0), modifier_word(body, 0, 27)),
+        (25, 100)
+    );
+}
+
+#[test]
+fn transplant_keeps_the_donor_scene_map_by_default() {
+    let mut p = base();
+    let report = p.transplant_amp(&donor(), None).unwrap();
+    assert_eq!(report.scene_channels, [0, 0, 1, 1, 2, 2, 3, 3]);
+}
+
+#[test]
+fn transplant_refuses_a_different_layout() {
+    let mut p = base();
+    let moved = preset([1; 4], 1, &[], 1);
+    assert!(matches!(
+        p.transplant_amp(&moved, None),
+        Err(EditError::LayoutMismatch(_))
+    ));
+    assert_eq!(p, base(), "nothing changed");
+}
+
+#[test]
+fn transplant_reports_a_full_modifier_table() {
+    let mut p = base();
+    for e in 1..12 {
+        let off = MOD_TABLE + e * MOD_ENTRY;
+        p.body_mut()[off + 4..off + 6].copy_from_slice(&1u16.to_le_bytes());
+        p.body_mut()[off + 20..off + 22].copy_from_slice(&70u16.to_le_bytes()); // used by the delay
+    }
+    // Only entry 0 frees up; the donor brings three amp modifiers.
+    assert_eq!(
+        p.transplant_amp(&donor(), None),
+        Err(EditError::NoFreeModifier)
+    );
+}

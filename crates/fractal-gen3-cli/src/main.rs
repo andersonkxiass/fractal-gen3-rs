@@ -1,7 +1,14 @@
-//! fg3: inspect gen-3 Fractal Audio preset dumps.
+//! fg3: inspect and edit gen-3 Fractal Audio preset dumps.
 //!
-//!   fg3 decode <file.syx>   print the decoded preset as JSON
-//!   fg3 check <file.syx>    run round-trip checks and print them as JSON
+//!   fg3 decode <file.syx>                         print the decoded preset as JSON
+//!   fg3 check <file.syx>                          run round-trip checks, print them as JSON
+//!   fg3 edit <in.syx> <out.syx> [edits]           apply edits and write a new file
+//!   fg3 transplant <base> <donor> <out> [--scenes ABBCAACA] [edits]
+//!                                                 put the donor's amp and cab into the base
+//!
+//! Edits (repeatable): see `edit::USAGE`.
+
+mod edit;
 
 use std::process::ExitCode;
 
@@ -9,23 +16,21 @@ use fractal_gen3::container::{self, huffman_compress, huffman_decompress};
 use fractal_gen3::{DecodedPreset, PresetDump, RawPatch};
 use serde_json::{Value, json};
 
+type CmdResult = Result<Value, Box<dyn std::error::Error>>;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (cmd, path) = match args.as_slice() {
-        [cmd, path] => (cmd.as_str(), path.as_str()),
-        _ => return usage(),
-    };
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("fg3: cannot read {path}: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let result = match cmd {
-        "decode" => decode(&bytes),
-        "check" => check(&bytes),
-        _ => return usage(),
+    let result: CmdResult = match args.split_first() {
+        Some((cmd, rest)) => match (cmd.as_str(), rest) {
+            ("decode", [path]) => read(path).and_then(|b| Ok(decode(&b)?)),
+            ("check", [path]) => read(path).and_then(|b| Ok(check(&b)?)),
+            ("edit", [input, output, edits @ ..]) => edit::edit(input, output, edits),
+            ("transplant", [base, donor, output, edits @ ..]) => {
+                edit::transplant(base, donor, output, edits)
+            }
+            _ => return usage(),
+        },
+        None => return usage(),
     };
     match result {
         Ok(v) => {
@@ -42,8 +47,16 @@ fn main() -> ExitCode {
     }
 }
 
+fn read(path: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}").into())
+}
+
 fn usage() -> ExitCode {
-    eprintln!("usage: fg3 decode|check <file.syx>");
+    eprintln!(
+        "usage:\n  fg3 decode|check <file.syx>\n  fg3 edit <in.syx> <out.syx> [edits]\n  \
+         fg3 transplant <base.syx> <donor.syx> <out.syx> [--scenes ABBCAACA] [edits]\n\n{}",
+        edit::USAGE
+    );
     ExitCode::from(2)
 }
 
