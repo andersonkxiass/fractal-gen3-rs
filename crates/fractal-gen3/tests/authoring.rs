@@ -337,6 +337,46 @@ fn transplant_reports_a_full_modifier_table() {
     );
 }
 
+#[test]
+fn transplant_reuses_dead_modifiers_of_blocks_not_on_the_grid() {
+    let mut p = base();
+    // The grid places the amp chain and the Delay; nothing places a Rotary.
+    for (col, eid) in [(0usize, 58u16), (1, 62), (2, 70), (3, 118), (4, 46)] {
+        let cell = 0x104 + col * 4 * 2 * 2 + 2 * 2; // row 1
+        p.body_mut()[cell..cell + 2].copy_from_slice(&eid.to_le_bytes());
+        p.body_mut()[cell + 2..cell + 4].copy_from_slice(&1u16.to_le_bytes());
+    }
+    // Entry 0 is the base's amp modifier and entry 1 its LFO on the Delay. The rest
+    // have no source: entries 2..4 point at a Rotary (86) the preset does not place,
+    // the others at the Delay (70), which it does.
+    for e in 2..12 {
+        let off = MOD_TABLE + e * MOD_ENTRY;
+        let target: u16 = if e <= 4 { 86 } else { 70 };
+        p.body_mut()[off + 20..off + 22].copy_from_slice(&target.to_le_bytes());
+    }
+    let report = p.transplant_amp(&donor(), None).unwrap();
+    assert_eq!(report.copied_modifiers, 3);
+    let body = p.body();
+    let amp_entries: Vec<usize> = (0..12)
+        .filter(|&e| modifier_word(body, e, 10) == 58)
+        .collect();
+    assert_eq!(
+        amp_entries,
+        [0, 2, 3],
+        "the cleared entry, then dead Rotary ones"
+    );
+    assert_eq!(modifier_word(body, 1, 10), 70, "the LFO in use stays");
+    assert_eq!(
+        modifier_word(body, 4, 10),
+        86,
+        "a dead entry not needed stays"
+    );
+    assert!(
+        (5..12).all(|e| modifier_word(body, e, 10) == 70),
+        "entries on a placed block stay"
+    );
+}
+
 // ── live parameters by id and name ─────────────────────────────────────
 
 #[test]

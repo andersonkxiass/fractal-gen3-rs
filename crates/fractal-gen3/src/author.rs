@@ -618,10 +618,20 @@ impl Preset {
         let targets_amp = |d: &[u8], i: usize| {
             word(d, i, 0) == MOD_MARKER && word(d, i, MOD_TARGET_WORD) == AMP_EID
         };
+        // Free: an empty entry, or a dead one left from a template: no source and
+        // a target block that is not on the grid, so it can never act.
+        let placed: Vec<u16> = self
+            .decode()
+            .grid
+            .unwrap_or_default()
+            .iter()
+            .map(|c| c.effect_id)
+            .collect();
         let is_free = |d: &[u8], i: usize| {
+            let target = word(d, i, MOD_TARGET_WORD);
             word(d, i, 0) == MOD_MARKER
                 && word(d, i, MOD_SOURCE_WORD) == 0
-                && word(d, i, MOD_TARGET_WORD) == 0
+                && (target == 0 || (target != AMP_EID && !placed.contains(&target)))
         };
         if entry(MOD_ENTRIES) > self.body.len() || entry(MOD_ENTRIES) > donor.body.len() {
             return Err(EditError::LayoutMismatch(
