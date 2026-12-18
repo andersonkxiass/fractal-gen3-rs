@@ -1,0 +1,744 @@
+//! The tools: their schemas and what they do.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fractal_gen3::body::MODEL_FM3;
+use fractal_gen3::device::Device;
+use fractal_gen3::protocol::effect_id;
+use fractal_gen3::serial::SerialTransport;
+use fractal_gen3::{DecodedPreset, Preset, PresetDump, Target};
+use serde_json::{Value, json};
+
+type Res = Result<Value, String>;
+
+// ── schemas ────────────────────────────────────────────────────────────
+
+fn tool(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+    annotations: Value,
+) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required },
+        "annotations": annotations,
+    })
+}
+
+fn read_only() -> Value {
+    json!({ "readOnlyHint": true })
+}
+
+fn changes_unit() -> Value {
+    json!({ "readOnlyHint": false, "destructiveHint": false })
+}
+
+fn overwrites() -> Value {
+    json!({ "readOnlyHint": false, "destructiveHint": true })
+}
+
+pub fn list() -> Value {
+    let slot = json!({ "type": "integer", "minimum": 0, "maximum": 511, "description": "Preset slot, 0-based as on the screen" });
+    let block = json!({ "type": "string", "description": "Block family with an optional instance: Amp, Cab, Delay, Delay2, Drive, Reverb, Chorus, Comp, ..." });
+    let channel = json!({ "type": "string", "enum": ["A", "B", "C", "D"] });
+    let scene = json!({ "type": "integer", "minimum": 1, "maximum": 8 });
+    let path = json!({ "type": "string", "description": "Path of a .syx file" });
+    json!([
+        tool(
+            "fm3_status",
+            "The unit's current preset (slot, name) and scene.",
+            json!({}),
+            &[],
+            read_only()
+        ),
+        tool(
+            "fm3_list_presets",
+            "Names of stored presets in a range of slots (at most 128). Empty slots read <EMPTY>.",
+            json!({ "first": slot, "last": slot }),
+            &["first", "last"],
+            read_only(),
+        ),
+        tool(
+            "fm3_get_preset",
+            "Decodes a preset: blocks, per-channel types, per-scene channels and bypass, scene names, modifiers. \
+             Reads a stored slot from the unit, or a .syx file.",
+            json!({ "slot": slot, "file": path }),
+            &[],
+            read_only(),
+        ),
+        tool(
+            "fm3_export_preset",
+            "Saves a stored preset to a .syx file (default: the backup folder). Returns the path.",
+            json!({ "slot": slot, "path": path }),
+            &["slot"],
+            read_only(),
+        ),
+        tool(
+            "fm3_write_preset",
+            "Writes a .syx file to the unit: to `slot` if given, else where the file's header points (a slot or the edit buffer). \
+             A slot is overwritten and stored at once; its previous content is backed up first. \
+             The unit confirms every frame, and the slot is read back and compared. Only when the user asked to write or save.",
+            json!({ "file": path, "slot": slot }),
+            &["file"],
+            overwrites(),
+        ),
+        tool(
+            "fm3_switch_preset",
+            "Loads a stored preset. Unsaved edits to the current preset are lost.",
+            json!({ "slot": slot }),
+            &["slot"],
+            changes_unit(),
+        ),
+        tool(
+            "fm3_set_scene",
+            "Selects scene 1..8 of the current preset.",
+            json!({ "scene": scene }),
+            &["scene"],
+            changes_unit()
+        ),
+        tool(
+            "fm3_store_preset",
+            "Stores the current preset, with its unsaved edits, into a slot. The slot's previous content is backed up first. \
+             Only when the user asked to save.",
+            json!({ "slot": slot }),
+            &["slot"],
+            overwrites(),
+        ),
+        tool(
+            "fm3_block",
+            "Reads a block's channel and bypass state in the current scene, and sets them when given. \
+             Changes are unsaved until fm3_store_preset.",
+            json!({ "block": block, "channel": channel, "bypassed": { "type": "boolean" } }),
+            &["block"],
+            changes_unit(),
+        ),
+        tool(
+            "fm3_set_param",
+            "Sets a parameter of a block on its current channel, by live parameter id. Give `ordinal` for types and lists, \
+             `raw` (0..65534) for continuous values. Returns the unit's normalized echo. Unsaved until fm3_store_preset.",
+            json!({
+                "block": block,
+                "param_id": { "type": "integer", "minimum": 0 },
+                "ordinal": { "type": "integer", "minimum": 0 },
+                "raw": { "type": "integer", "minimum": 0, "maximum": 65534 },
+            }),
+            &["block", "param_id"],
+            changes_unit(),
+        ),
+        tool(
+            "fm3_read_block",
+            "Reads every live parameter value of a block, all channels (raw 0..65534 or ordinals), indexed by live parameter id.",
+            json!({ "block": block }),
+            &["block"],
+            read_only(),
+        ),
+        tool(
+            "preset_types",
+            "Lists the type names of a block family with their ids, optionally filtered by a search text.",
+            json!({ "block": block, "query": { "type": "string" } }),
+            &["block"],
+            read_only(),
+        ),
+        tool(
+            "preset_edit",
+            "Edits a .syx file offline and writes the result to `output`. Never touches the unit. \
+             Edits apply in this order: name, slot, scene_names, types, params, delay_ms, scene_channels, scene_bypass.",
+            json!({
+                "input": path,
+                "output": path,
+                "name": { "type": "string", "maxLength": 31 },
+                "slot": { "description": "Destination slot when the file is sent, or \"edit_buffer\"", "oneOf": [slot, { "const": "edit_buffer" }] },
+                "scene_names": { "type": "object", "description": "Scene number (1..8) to name", "additionalProperties": { "type": "string" } },
+                "types": { "type": "array", "items": { "type": "object", "properties": {
+                    "block": block, "channel": channel,
+                    "type": { "description": "Type id, or a name (exact, or a unique part of it)", "type": ["string", "integer"] } },
+                    "required": ["block", "channel", "type"] } },
+                "params": { "type": "array", "items": { "type": "object", "properties": {
+                    "block": block, "channel": channel,
+                    "column": { "type": "integer", "minimum": 0, "description": "Stored parameter column" },
+                    "raw": { "type": "integer", "minimum": 0, "maximum": 65535 } },
+                    "required": ["block", "channel", "column", "raw"] } },
+                "delay_ms": { "type": "array", "items": { "type": "object", "properties": {
+                    "channel": channel, "ms": { "type": "number", "minimum": 0 } }, "required": ["channel", "ms"] } },
+                "scene_channels": { "type": "array", "items": { "type": "object", "properties": {
+                    "block": block, "scene": scene, "channel": channel }, "required": ["block", "scene", "channel"] } },
+                "scene_bypass": { "type": "array", "items": { "type": "object", "properties": {
+                    "block": block, "scene": scene, "bypassed": { "type": "boolean" } }, "required": ["block", "scene", "bypassed"] } },
+            }),
+            &["input", "output"],
+            json!({ "readOnlyHint": false, "destructiveHint": false }),
+        ),
+        tool(
+            "preset_transplant_amp",
+            "Builds a new preset from `base` with the Amp and Cab blocks (all channels, and their modifiers) of `donor`. \
+             Both blocks are engaged in every scene. `scenes` sets the amp channel per scene, e.g. ABBCAACA. Writes `output`.",
+            json!({
+                "base": path, "donor": path, "output": path,
+                "scenes": { "type": "string", "pattern": "^[A-Da-d]{8}$" },
+            }),
+            &["base", "donor", "output"],
+            json!({ "readOnlyHint": false, "destructiveHint": false }),
+        ),
+    ])
+}
+
+// ── helpers ────────────────────────────────────────────────────────────
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("`{key}` is required"))
+}
+
+fn opt_u64(args: &Value, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be a non-negative integer")),
+    }
+}
+
+fn u64_arg(args: &Value, key: &str) -> Result<u64, String> {
+    opt_u64(args, key)?.ok_or_else(|| format!("`{key}` is required"))
+}
+
+fn slot_arg(args: &Value, key: &str) -> Result<Option<u16>, String> {
+    match opt_u64(args, key)? {
+        Some(s) if s <= 511 => Ok(Some(s as u16)),
+        Some(s) => Err(format!("slot {s} is outside 0..511")),
+        None => Ok(None),
+    }
+}
+
+fn channel_arg(v: &Value, key: &str) -> Result<char, String> {
+    let s = v
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("`{key}` must be A..D"))?;
+    match s.trim().to_ascii_uppercase().as_str() {
+        c @ ("A" | "B" | "C" | "D") => Ok(c.chars().next().unwrap()),
+        _ => Err(format!("`{key}` must be A..D, got {s:?}")),
+    }
+}
+
+fn scene_arg(v: &Value) -> Result<usize, String> {
+    match v.get("scene").and_then(Value::as_u64) {
+        Some(s @ 1..=8) => Ok(s as usize),
+        _ => Err("`scene` must be 1..8".into()),
+    }
+}
+
+/// "Delay" or "Delay2".
+fn block_id(spec: &str) -> Result<u16, String> {
+    let family = spec.trim_end_matches(|c: char| c.is_ascii_digit());
+    let instance = if family.len() < spec.len() {
+        spec[family.len()..].parse().unwrap_or(0)
+    } else {
+        1
+    };
+    effect_id(family, instance).ok_or_else(|| format!("unknown block {spec:?}"))
+}
+
+fn read_file(path: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(expand(path)).map_err(|e| format!("cannot read {path}: {e}"))
+}
+
+fn expand(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => Path::new(&home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+fn backup_dir() -> PathBuf {
+    std::env::var_os("FG3_BACKUP_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| expand("~/fm3-backups"))
+}
+
+/// UTC time as YYYYMMDD-HHMMSS.
+fn timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+fn safe_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn summary(bytes: &[u8]) -> Value {
+    match DecodedPreset::from_syx(bytes) {
+        Ok(p) => json!({ "name": p.preset_name, "crc_valid": p.crc_valid, "bytes": bytes.len() }),
+        Err(e) => json!({ "error": e.to_string() }),
+    }
+}
+
+// ── device ─────────────────────────────────────────────────────────────
+
+fn open() -> Result<(Device<SerialTransport>, String), String> {
+    let port = match std::env::var("FG3_PORT") {
+        Ok(p) if !p.is_empty() => p,
+        _ => fractal_gen3::serial::unit_ports()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .next()
+            .ok_or("no unit found on USB; check the cable (it must carry data)")?,
+    };
+    let transport = SerialTransport::open(&port).map_err(|e| {
+        format!("cannot open {port}: {e} (another program, such as FM3-Edit, may be using it)")
+    })?;
+    let mut device = Device::new(transport, MODEL_FM3);
+    device.timeout = Duration::from_secs(3);
+    Ok((device, port))
+}
+
+fn dev<T>(r: Result<T, fractal_gen3::device::DeviceError>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
+}
+
+/// Exports a slot into the backup folder and returns the file's path.
+fn backup(device: &mut Device<SerialTransport>, slot: u16) -> Result<PathBuf, String> {
+    let bytes = dev(device.export_preset(slot))?.to_bytes();
+    let name = DecodedPreset::from_syx(&bytes)
+        .map(|p| p.preset_name)
+        .unwrap_or_default();
+    let path = backup_dir().join(format!(
+        "{slot:03}-{}-{}.syx",
+        timestamp(),
+        safe_name(&name)
+    ));
+    write_file(&path, &bytes)?;
+    Ok(path)
+}
+
+fn status() -> Res {
+    let (mut d, port) = open()?;
+    let (slot, name) = dev(d.current_preset())?;
+    let scene = dev(d.scene())?;
+    Ok(json!({ "slot": slot, "name": name, "scene": scene, "port": port }))
+}
+
+fn list_presets(args: &Value) -> Res {
+    let (first, last) = (
+        slot_arg(args, "first")?.unwrap_or(0),
+        slot_arg(args, "last")?.unwrap_or(0),
+    );
+    if last < first || last - first >= 128 {
+        return Err("give 1..128 slots, first <= last".into());
+    }
+    let (mut d, _) = open()?;
+    let mut out = serde_json::Map::new();
+    for slot in first..=last {
+        out.insert(slot.to_string(), json!(dev(d.preset_name(slot))?));
+    }
+    Ok(Value::Object(out))
+}
+
+fn get_preset(args: &Value) -> Res {
+    let bytes = match (
+        slot_arg(args, "slot")?,
+        args.get("file").and_then(Value::as_str),
+    ) {
+        (Some(slot), None) => open()?
+            .0
+            .export_preset(slot)
+            .map_err(|e| e.to_string())?
+            .to_bytes(),
+        (None, Some(file)) => read_file(file)?,
+        _ => return Err("give either `slot` or `file`".into()),
+    };
+    let preset = DecodedPreset::from_syx(&bytes).map_err(|e| e.to_string())?;
+    serde_json::to_value(&preset).map_err(|e| e.to_string())
+}
+
+fn export_preset(args: &Value) -> Res {
+    let slot = slot_arg(args, "slot")?.ok_or("`slot` is required")?;
+    let (mut d, _) = open()?;
+    let bytes = dev(d.export_preset(slot))?.to_bytes();
+    let path = match args.get("path").and_then(Value::as_str) {
+        Some(p) => expand(p),
+        None => {
+            let name = DecodedPreset::from_syx(&bytes)
+                .map(|p| p.preset_name)
+                .unwrap_or_default();
+            backup_dir().join(format!(
+                "{slot:03}-{}-{}.syx",
+                timestamp(),
+                safe_name(&name)
+            ))
+        }
+    };
+    write_file(&path, &bytes)?;
+    Ok(json!({ "slot": slot, "path": path, "preset": summary(&bytes) }))
+}
+
+fn write_preset(args: &Value) -> Res {
+    let file = str_arg(args, "file")?;
+    let mut dump = PresetDump::parse(&read_file(file)?).map_err(|e| e.to_string())?;
+    if let Some(slot) = slot_arg(args, "slot")? {
+        dump.set_target(Target::Slot(slot));
+    }
+    let bytes = dump.to_bytes();
+    let (mut d, _) = open()?;
+    match dump.target() {
+        Target::EditBuffer => {
+            dev(d.send_dump(&dump))?;
+            Ok(json!({ "written_to": "edit buffer", "preset": summary(&bytes), "stored": false }))
+        }
+        Target::Slot(slot) => {
+            let previous = backup(&mut d, slot)?;
+            dev(d.send_dump(&dump))?;
+            let stored = dev(d.export_preset(slot))?.to_bytes();
+            Ok(json!({
+                "written_to": slot,
+                "preset": summary(&bytes),
+                "verified": stored == bytes,
+                "previous_content_backup": previous,
+            }))
+        }
+    }
+}
+
+fn switch_preset(args: &Value) -> Res {
+    let slot = slot_arg(args, "slot")?.ok_or("`slot` is required")?;
+    let (mut d, _) = open()?;
+    dev(d.switch_preset(slot))?;
+    let (slot, name) = dev(d.current_preset())?;
+    Ok(json!({ "slot": slot, "name": name, "scene": dev(d.scene())? }))
+}
+
+fn set_scene(args: &Value) -> Res {
+    let scene = scene_arg(args)? as u8;
+    let (mut d, _) = open()?;
+    Ok(json!({ "scene": dev(d.set_scene(scene))? }))
+}
+
+fn store_preset(args: &Value) -> Res {
+    let slot = slot_arg(args, "slot")?.ok_or("`slot` is required")?;
+    let (mut d, _) = open()?;
+    let previous = backup(&mut d, slot)?;
+    dev(d.store_preset(slot))?;
+    Ok(
+        json!({ "stored": slot, "name": dev(d.preset_name(slot))?, "previous_content_backup": previous }),
+    )
+}
+
+fn block(args: &Value) -> Res {
+    let spec = str_arg(args, "block")?;
+    let eid = block_id(spec)?;
+    let (mut d, _) = open()?;
+    if args.get("channel").is_some_and(|v| !v.is_null()) {
+        let ch = channel_arg(args, "channel")?;
+        dev(d.set_channel(eid, ch as u8 - b'A'))?;
+    }
+    if let Some(b) = args.get("bypassed").and_then(Value::as_bool) {
+        dev(d.set_bypass(eid, b))?;
+    }
+    let ch = dev(d.channel(eid))?;
+    Ok(json!({
+        "block": spec,
+        "scene": dev(d.scene())?,
+        "channel": ((b'A' + ch) as char).to_string(),
+        "bypassed": dev(d.bypassed(eid))?,
+    }))
+}
+
+fn set_param(args: &Value) -> Res {
+    let spec = str_arg(args, "block")?;
+    let eid = block_id(spec)?;
+    let pid = u64_arg(args, "param_id")? as u16;
+    let (mut d, _) = open()?;
+    let echo = match (opt_u64(args, "ordinal")?, opt_u64(args, "raw")?) {
+        (Some(o), None) => dev(d.set_param_ordinal(eid, pid, o as u16))?,
+        (None, Some(r)) if r <= 65534 => dev(d.set_param_raw(eid, pid, r as u16))?,
+        _ => return Err("give either `ordinal` or `raw` (0..65534)".into()),
+    };
+    Ok(json!({ "block": spec, "param_id": pid, "echo": echo }))
+}
+
+fn read_block(args: &Value) -> Res {
+    let spec = str_arg(args, "block")?;
+    let (mut d, _) = open()?;
+    let r = dev(d.read_block(block_id(spec)?))?;
+    let n = r.values.len();
+    let channels: Value = if n > 0 && n % 4 == 0 {
+        let stride = n / 4;
+        json!({ "A": &r.values[..stride], "B": &r.values[stride..2 * stride],
+                "C": &r.values[2 * stride..3 * stride], "D": &r.values[3 * stride..] })
+    } else {
+        json!({ "all": r.values })
+    };
+    Ok(json!({ "block": spec, "item_count": r.item_count, "values_by_channel": channels }))
+}
+
+// ── offline ────────────────────────────────────────────────────────────
+
+fn preset_types(args: &Value) -> Res {
+    let block = str_arg(args, "block")?;
+    let family = block.trim_end_matches(|c: char| c.is_ascii_digit());
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let types: Vec<Value> = fractal_gen3::body::type_names(family)
+        .iter()
+        .filter(|(_, name)| query.is_empty() || name.to_lowercase().contains(&query))
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
+    if types.is_empty() && query.is_empty() {
+        return Err(format!("no type table for {block:?}"));
+    }
+    Ok(json!({ "block": family, "types": types }))
+}
+
+fn each<'a>(args: &'a Value, key: &str) -> Result<Vec<&'a Value>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => Ok(items.iter().collect()),
+        Some(_) => Err(format!("`{key}` must be a list")),
+    }
+}
+
+fn apply_edits(p: &mut Preset, args: &Value) -> Result<Vec<String>, String> {
+    let e = |r: Result<(), fractal_gen3::EditError>| r.map_err(|e| e.to_string());
+    let mut log = Vec::new();
+    if let Some(name) = args.get("name").and_then(Value::as_str) {
+        p.set_name(name);
+        log.push(format!("name {:?}", p.name()));
+    }
+    match args.get("slot") {
+        Some(Value::String(s)) if s == "edit_buffer" => {
+            p.set_target(Target::EditBuffer);
+            log.push("target edit buffer".into());
+        }
+        Some(v) if !v.is_null() => {
+            let slot = slot_arg(args, "slot")?.ok_or("bad slot")?;
+            p.set_target(Target::Slot(slot));
+            log.push(format!("target slot {slot}"));
+        }
+        _ => {}
+    }
+    if let Some(Value::Object(names)) = args.get("scene_names") {
+        for (scene, name) in names {
+            let n: usize = scene
+                .parse()
+                .map_err(|_| format!("scene {scene:?} is not 1..8"))?;
+            e(p.set_scene_name(n, name.as_str().unwrap_or("")))?;
+            log.push(format!("scene {n} name {name}"));
+        }
+    }
+    for t in each(args, "types")? {
+        let block = str_arg(t, "block")?;
+        let ch = channel_arg(t, "channel")?;
+        let id = match t.get("type") {
+            Some(Value::Number(n)) => {
+                let id = n.as_u64().ok_or("type id must be a non-negative integer")? as u16;
+                p.set_block_type(block, ch, id).map_err(|e| e.to_string())?;
+                id
+            }
+            Some(Value::String(name)) => p
+                .set_block_type_by_name(block, ch, name)
+                .map_err(|e| e.to_string())?,
+            _ => return Err("`type` must be an id or a name".into()),
+        };
+        let name =
+            fractal_gen3::body::type_name(block.trim_end_matches(|c: char| c.is_ascii_digit()), id)
+                .unwrap_or("?");
+        log.push(format!("{block} {ch} type {id} {name}"));
+    }
+    for q in each(args, "params")? {
+        let (block, ch) = (str_arg(q, "block")?, channel_arg(q, "channel")?);
+        let (col, raw) = (u64_arg(q, "column")? as usize, u64_arg(q, "raw")?);
+        let raw = u16::try_from(raw).map_err(|_| "raw must be 0..65535")?;
+        e(p.set_param(block, ch, col, raw))?;
+        log.push(format!("{block} {ch} column {col} = {raw}"));
+    }
+    for t in each(args, "delay_ms")? {
+        let ch = channel_arg(t, "channel")?;
+        let ms = t
+            .get("ms")
+            .and_then(Value::as_f64)
+            .ok_or("`ms` is required")?;
+        e(p.set_delay_time_ms(ch, ms))?;
+        log.push(format!("Delay {ch} time {ms} ms"));
+    }
+    for s in each(args, "scene_channels")? {
+        let (block, scene, ch) = (
+            str_arg(s, "block")?,
+            scene_arg(s)?,
+            channel_arg(s, "channel")?,
+        );
+        e(p.set_scene_channel(block, scene, ch))?;
+        log.push(format!("{block} scene {scene} channel {ch}"));
+    }
+    for s in each(args, "scene_bypass")? {
+        let (block, scene) = (str_arg(s, "block")?, scene_arg(s)?);
+        let bypassed = s
+            .get("bypassed")
+            .and_then(Value::as_bool)
+            .ok_or("`bypassed` is required")?;
+        e(p.set_scene_bypass(block, scene, bypassed))?;
+        log.push(format!(
+            "{block} scene {scene} {}",
+            if bypassed { "bypassed" } else { "engaged" }
+        ));
+    }
+    Ok(log)
+}
+
+fn save(p: &Preset, output: &str, log: Vec<String>, extra: Value) -> Res {
+    let bytes = p.to_syx().map_err(|e| e.to_string())?;
+    let path = expand(output);
+    write_file(&path, &bytes)?;
+    let target = match p.target() {
+        Target::Slot(s) => json!(s),
+        Target::EditBuffer => json!("edit_buffer"),
+    };
+    Ok(
+        json!({ "wrote": path, "target": target, "preset": summary(&bytes), "edits": log, "result": extra }),
+    )
+}
+
+fn preset_edit(args: &Value) -> Res {
+    let mut p =
+        Preset::from_syx(&read_file(str_arg(args, "input")?)?).map_err(|e| e.to_string())?;
+    let log = apply_edits(&mut p, args)?;
+    save(&p, str_arg(args, "output")?, log, Value::Null)
+}
+
+fn transplant_amp(args: &Value) -> Res {
+    let mut p = Preset::from_syx(&read_file(str_arg(args, "base")?)?).map_err(|e| e.to_string())?;
+    let donor =
+        Preset::from_syx(&read_file(str_arg(args, "donor")?)?).map_err(|e| e.to_string())?;
+    let scenes = match args.get("scenes").and_then(Value::as_str) {
+        Some(map) => {
+            let chans: Vec<u16> = map
+                .chars()
+                .map(|c| "ABCD".find(c.to_ascii_uppercase()).map(|i| i as u16))
+                .collect::<Option<_>>()
+                .ok_or("`scenes` needs 8 letters A-D")?;
+            Some(<[u16; 8]>::try_from(chans).map_err(|_| "`scenes` needs 8 letters A-D")?)
+        }
+        None => None,
+    };
+    let report = p
+        .transplant_amp(&donor, scenes)
+        .map_err(|e| e.to_string())?;
+    let scenes: String = report
+        .scene_channels
+        .iter()
+        .map(|&c| (b'A' + c as u8) as char)
+        .collect();
+    save(
+        &p,
+        str_arg(args, "output")?,
+        Vec::new(),
+        json!({
+            "scene_channels": scenes,
+            "cleared_amp_modifiers": report.cleared_modifiers,
+            "copied_amp_modifiers": report.copied_modifiers,
+        }),
+    )
+}
+
+/// Runs a tool; `None` if there is no such tool.
+pub fn call(name: &str, args: &Value) -> Option<Res> {
+    Some(match name {
+        "fm3_status" => status(),
+        "fm3_list_presets" => list_presets(args),
+        "fm3_get_preset" => get_preset(args),
+        "fm3_export_preset" => export_preset(args),
+        "fm3_write_preset" => write_preset(args),
+        "fm3_switch_preset" => switch_preset(args),
+        "fm3_set_scene" => set_scene(args),
+        "fm3_store_preset" => store_preset(args),
+        "fm3_block" => block(args),
+        "fm3_set_param" => set_param(args),
+        "fm3_read_block" => read_block(args),
+        "preset_types" => preset_types(args),
+        "preset_edit" => preset_edit(args),
+        "preset_transplant_amp" => transplant_amp(args),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_tool_is_callable() {
+        for t in list().as_array().unwrap() {
+            let name = t["name"].as_str().unwrap();
+            // Offline tools fail on missing arguments; device tools may fail without a unit. Both must be known.
+            if name.starts_with("preset_") {
+                assert!(call(name, &json!({})).is_some(), "{name}");
+            }
+            assert!(t["inputSchema"]["type"] == "object", "{name}");
+        }
+        assert!(call("nope", &json!({})).is_none());
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(block_id("Delay").unwrap(), 70);
+        assert_eq!(block_id("Delay2").unwrap(), 71);
+        assert!(block_id("Nope").is_err());
+        assert_eq!(timestamp().len(), 15);
+        assert_eq!(
+            safe_name("WT Worship LG Vox (4.0)"),
+            "WT-Worship-LG-Vox-4-0"
+        );
+        assert!(
+            !preset_types(&json!({ "block": "Delay", "query": "tape" })).unwrap()["types"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

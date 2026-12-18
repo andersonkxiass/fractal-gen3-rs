@@ -263,6 +263,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fractal-gen3-mcp"
+version = "0.1.0"
+dependencies = [
+ "fractal-gen3",
+ "serde_json",
+]
+
+[[package]]
 name = "fs-err"
 version = "3.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

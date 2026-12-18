@@ -35,6 +35,8 @@ pub enum EditError {
     NoBlock(String),
     /// The block keeps no type, or none for that channel.
     NoTypeField(String),
+    /// A type name matches no type, or several.
+    UnknownType(String),
     /// Channel outside A..D, scene outside 1..8, or parameter outside the block.
     OutOfRange(&'static str),
     /// Base and donor do not share the layout the operation needs.
@@ -50,6 +52,7 @@ impl std::fmt::Display for EditError {
         match self {
             EditError::NoBlock(b) => write!(f, "the preset has no {b} block"),
             EditError::NoTypeField(b) => write!(f, "{b} keeps no type here"),
+            EditError::UnknownType(why) => f.write_str(why),
             EditError::OutOfRange(what) => write!(f, "{what} is out of range"),
             EditError::LayoutMismatch(why) => write!(f, "base and donor differ: {why}"),
             EditError::NoFreeModifier => write!(f, "no free modifier entry in the base preset"),
@@ -246,7 +249,7 @@ impl Preset {
         query: &str,
     ) -> Result<u16, EditError> {
         let id = body::find_type(family, query)
-            .map_err(|why| EditError::NoTypeField(format!("{family}: {why}")))?;
+            .map_err(|why| EditError::UnknownType(format!("{family}: {why}")))?;
         self.set_block_type(family, channel, id)?;
         Ok(id)
     }

@@ -9,7 +9,7 @@ platform supplying its own USB or file access.
 
 ## Status
 
-Steps 0 to 3 of the port: the file format, offline editing, the live protocol, and an Android and macOS app.
+Steps 0 to 4 of the port: the file format, offline editing, the live protocol, an Android and macOS app, and an MCP server.
 
 | Part | State |
 |---|---|
@@ -33,6 +33,7 @@ played on an FM3.
 crates/fractal-gen3       the library (no dependencies; optional `serde` feature)
 crates/fractal-gen3-cli   `fg3`, a command-line tool, including USB access to a unit
 crates/fractal-gen3-ffi   Kotlin (and Swift) bindings, generated with UniFFI
+crates/fractal-gen3-mcp   `fg3-mcp`, an MCP server (stdio) for a unit and preset files
 crates/uniffi-bindgen     the binding generator
 apps/                     FM3 Remote, a Compose Multiplatform app for Android and desktop
 tools/gen-tables.mjs      regenerates src/tables.rs from the TypeScript tables
@@ -95,6 +96,27 @@ the type, is live id 6; stored column 2, the time, is live id 8).
 `device` uses `std::time::Instant`, which does not exist on
 `wasm32-unknown-unknown`; in a browser, drive `protocol` from an async
 WebSerial transport instead.
+
+## MCP server
+
+`fg3-mcp` gives an MCP client (Claude Code, Claude Desktop) 14 tools:
+
+| Tool | Does |
+|---|---|
+| `fm3_status`, `fm3_list_presets`, `fm3_get_preset`, `fm3_read_block` | read the unit: current preset and scene, slot names, a decoded preset, live block values |
+| `fm3_export_preset` | save a slot to a `.syx` file |
+| `fm3_write_preset`, `fm3_store_preset` | overwrite a slot; its previous content is exported to the backup folder first, and a write is read back and compared |
+| `fm3_switch_preset`, `fm3_set_scene`, `fm3_block`, `fm3_set_param` | live changes (channel, bypass, parameters), unsaved until stored |
+| `preset_types`, `preset_edit`, `preset_transplant_amp` | offline: type catalog, structured edits of a file, amp and cab transplant |
+
+The port is opened for each call and closed after it, so the app or FM3-Edit
+can use the unit between calls. `FG3_PORT` picks a port; `FG3_BACKUP_DIR`
+(default `~/fm3-backups`) holds the backups.
+
+```sh
+cargo build --release -p fractal-gen3-mcp
+claude mcp add --scope user fractal-gen3 -- "$PWD/target/release/fg3-mcp"
+```
 
 ## FM3 Remote (apps/)
 
