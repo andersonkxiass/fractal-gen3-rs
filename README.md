@@ -243,9 +243,22 @@ move with a scene.
 ## FM3 Remote (apps/)
 
 A Kotlin Multiplatform app on top of the Rust library. One screen, shared by
-Android and desktop: the current preset and scene, a bank of 16 slots (tap to
-load, export to a file), and writing a `.syx` file after a confirmation that
-shows what the destination slot holds.
+Android and desktop, made to be read like a piece of studio hardware (printed
+labels, lit lamps, knobs), for players who don't know the unit's menus:
+
+- **Scenes**: pick one of 8; turn its volume up or down (the Output block's scene level).
+- **Effects**: switch each block on the grid on or off in the current scene.
+- **Amp, Delay, Reverb**: gain and tone knobs; mix, time and feedback; delay and
+  reverb types by name. Knobs set the channel the current scene uses.
+- **Arrange scenes**: rename a scene, or move it up or down with everything in it
+  (channels, bypass, level, scene controllers). Done on a copy of the stored
+  preset and played from the edit buffer, so knob changes must be saved or
+  discarded first.
+- **Save**: every change is heard at once and stored only on Save, which first
+  backs up what the slot holds (desktop: `~/Documents/FM3 Remote/Backups`;
+  Android: the app's files folder). Discard reloads the stored preset.
+- **Presets**: a bank of 16 slots (tap to load, export to a file), and writing a
+  `.syx` file after a confirmation that shows what the destination slot holds.
 
 | Module | Holds |
 |---|---|
@@ -262,6 +275,12 @@ serial port itself (`Fm3.openSerial`, feature `serial` of `fractal-gen3`).
 cd apps
 ./gradlew :desktopApp:run                # needs cargo; uses the unit plugged into this machine
 ./gradlew :androidApp:assembleDebug      # needs cargo-ndk and the Android NDK
+
+# Screenshots in desktopApp/build/screenshots/, from a preset file of your own
+FM3_SAMPLE_SYX=/path/to/preset.syx ./gradlew :desktopApp:test
+# The screen's actions on a unit: edits, saves and moves scenes on a scratch slot
+# (491..493), then writes the slot's original bytes back and checks them
+FM3_LIVE=1 FM3_LIVE_SLOT=492 ./gradlew :desktopApp:test --tests '*LiveTest*'
 ```
 
 ## Tests

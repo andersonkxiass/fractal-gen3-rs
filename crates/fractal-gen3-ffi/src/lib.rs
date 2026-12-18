@@ -178,6 +178,17 @@ pub struct TypeName {
     pub name: String,
 }
 
+/// A block on the grid.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PlacedBlock {
+    /// What the other calls take: "Amp", "Drive2".
+    pub id: String,
+    pub family: String,
+    /// "Amp", "Drive 2".
+    pub label: String,
+    pub effect_id: u16,
+}
+
 /// A parameter's value on the unit.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ParamReading {
@@ -335,6 +346,41 @@ impl PresetFile {
             scene as usize,
             channel_letter(&channel)?,
         )?)
+    }
+
+    /// Effect blocks on the grid, in signal order (Input, Output and shunts left out).
+    pub fn placed_blocks(&self) -> Vec<PlacedBlock> {
+        let mut cells = self.inner.lock().unwrap().decode().grid.unwrap_or_default();
+        cells.sort_by_key(|c| (c.col, c.row));
+        let mut out: Vec<PlacedBlock> = Vec::new();
+        for c in cells {
+            let Some(name) = fractal_gen3::body::effect_name(c.effect_id) else {
+                continue;
+            };
+            let (family, instance) = name.rsplit_once(' ').unwrap_or((&name, "1"));
+            if matches!(family, "Input" | "Output")
+                || out.iter().any(|b| b.effect_id == c.effect_id)
+            {
+                continue;
+            }
+            let id = if instance == "1" {
+                family.to_string()
+            } else {
+                format!("{family}{instance}")
+            };
+            let label = if instance == "1" {
+                family.to_string()
+            } else {
+                name.clone()
+            };
+            out.push(PlacedBlock {
+                id,
+                family: family.into(),
+                label,
+                effect_id: c.effect_id,
+            });
+        }
+        out
     }
 
     pub fn scene_names(&self) -> Vec<String> {

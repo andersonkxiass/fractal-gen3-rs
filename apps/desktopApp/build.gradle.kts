@@ -12,6 +12,14 @@ dependencies {
     implementation(compose.material3)
     implementation(libs.kotlinx.coroutines.swing)
     implementation(libs.jna)
+    testImplementation(kotlin("test"))
+}
+
+tasks.test {
+    // Opt-in inputs: a preset file for the screenshots, and FM3_LIVE=1 to run against a unit.
+    listOf("FM3_SAMPLE_SYX", "FM3_LIVE", "FM3_LIVE_SLOT").forEach { k -> System.getenv(k)?.let { environment(k, it) } }
+    outputs.upToDateWhen { false }
+    testLogging { showStandardStreams = true }
 }
 
 // The Rust library for this machine, on the classpath where JNA looks for it

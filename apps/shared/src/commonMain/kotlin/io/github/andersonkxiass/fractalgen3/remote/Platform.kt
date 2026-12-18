@@ -23,4 +23,7 @@ interface FileAccess {
 
     /** Lets the user choose where to save; false if cancelled. */
     suspend fun save(suggestedName: String, bytes: ByteArray): Boolean
+
+    /** Keeps a backup in the app's own folder, without asking. Returns where it went. */
+    suspend fun keepBackup(fileName: String, bytes: ByteArray): String
 }

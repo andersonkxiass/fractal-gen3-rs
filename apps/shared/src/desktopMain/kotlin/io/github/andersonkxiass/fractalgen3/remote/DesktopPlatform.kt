@@ -29,6 +29,13 @@ class DesktopFileAccess(private val window: () -> Frame?) : FileAccess {
         return true
     }
 
+    override suspend fun keepBackup(fileName: String, bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val dir = File(System.getProperty("user.home"), "Documents/FM3 Remote/Backups").apply { mkdirs() }
+        val file = File(dir, fileName)
+        file.writeBytes(bytes)
+        file.path
+    }
+
     private fun choose(title: String, mode: Int, name: String?): File? {
         val dialog = FileDialog(window(), title, mode)
         if (mode == FileDialog.LOAD) dialog.setFilenameFilter { _, n -> n.endsWith(".syx", ignoreCase = true) }

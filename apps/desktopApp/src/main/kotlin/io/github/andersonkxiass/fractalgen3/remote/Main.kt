@@ -12,7 +12,7 @@ fun main() = application {
     Window(
         onCloseRequest = ::exitApplication,
         title = "FM3 Remote",
-        state = rememberWindowState(width = 560.dp, height = 820.dp),
+        state = rememberWindowState(width = 1120.dp, height = 900.dp),
     ) {
         val scope = rememberCoroutineScope()
         val controller = remember { RemoteController(scope, DesktopUnitAccess(), DesktopFileAccess { window }) }
@@ -20,6 +20,6 @@ fun main() = application {
             controller.connect()
             onDispose { controller.disconnected("Closed") }
         }
-        RemoteApp(controller)
+        RemoteApp(controller, labelFont)
     }
 }

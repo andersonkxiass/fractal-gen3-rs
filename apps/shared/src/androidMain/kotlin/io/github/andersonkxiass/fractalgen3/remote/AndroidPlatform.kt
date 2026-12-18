@@ -79,4 +79,11 @@ class AndroidFileAccess(private val activity: ComponentActivity) : FileAccess {
         }
         return true
     }
+
+    override suspend fun keepBackup(fileName: String, bytes: ByteArray): String = withContext(Dispatchers.IO) {
+        val dir = (activity.getExternalFilesDir("backups") ?: java.io.File(activity.filesDir, "backups")).apply { mkdirs() }
+        val file = java.io.File(dir, fileName)
+        file.writeBytes(bytes)
+        file.path
+    }
 }
