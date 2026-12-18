@@ -1,11 +1,11 @@
 //! Named live parameters of each block (FM3), with display units and ranges.
 //!
 //! Ids are the live parameter ids that [`crate::protocol::set_param_raw`] and
-//! [`crate::protocol::read_block`] use. Units and ranges come from FM3-Edit's
-//! catalog and are display conventions; the conversion to raw values is linear
-//! (or log10 where marked) over the range. Confirmed on an FM3 (firmware 12)
-//! against stored presets: the type lists of Amp and Delay (id 6), Reverb,
-//! Chorus and Drive (id 0) and Comp (id 12); Delay time (id 8, 0..8000 ms).
+//! [`crate::protocol::read_block`] use. Names come from FM3-Edit's catalog.
+//! Units, ranges and curves were measured on an FM3 (firmware 12) for most
+//! continuous parameters (`measured`), from the display text the unit returns
+//! for each set; the others are the catalog's display conventions. A value maps
+//! to raw values linearly, or logarithmically where `log` is set, over the range.
 
 mod table {
     include!("param_table.rs");
@@ -35,6 +35,11 @@ pub enum Unit {
     Degrees,
     Ratio,
     Picofarad,
+    Cents,
+    Centimeters,
+    Meters,
+    /// A number without a unit.
+    Plain,
     /// Continuous, range unknown: raw values only.
     Numeric,
     /// Not identified yet: raw values only.
@@ -57,6 +62,10 @@ pub struct Param {
     pub max: Option<f32>,
     /// The range maps to raw values logarithmically.
     pub log: bool,
+    /// Unit, range and curve were measured on an FM3, not taken from the catalog.
+    pub measured: bool,
+    /// The unit shows whole steps, cutting the value toward zero.
+    pub stepped: bool,
 }
 
 /// An f32 range bound as the decimal it was written as (0.1, not 0.10000000149).
@@ -102,6 +111,12 @@ impl Param {
                 self.symbol
             ));
         }
+        // A stepped value aims at the middle of its step, away from zero.
+        let value = if self.stepped && value != 0.0 {
+            (value.round() + 0.5 * value.signum()).clamp(lo, hi)
+        } else {
+            value
+        };
         let t = if self.log && lo > 0.0 {
             (value.ln() - lo.ln()) / (hi.ln() - lo.ln())
         } else {
@@ -205,6 +220,33 @@ mod tests {
         assert!((time.display(3686).unwrap() - 450.0).abs() < 0.1);
         let ty = find_param("Delay2", "type").unwrap();
         assert_eq!((ty.id, ty.unit), (6, Unit::Enum));
+    }
+
+    #[test]
+    fn measured_scales_match_the_unit() {
+        // Display text the unit returned for these raw values (firmware 12).
+        let hicut = find_param("Reverb", "REVERB_HICUT").unwrap();
+        assert!(hicut.measured && hicut.log);
+        assert_eq!(hicut.to_raw(2000.0).unwrap(), 32767);
+        let time = find_param("Reverb", "REVERB_TIME").unwrap();
+        assert_eq!(
+            (time.unit, time.range()),
+            (Unit::Seconds, Some((0.1, 100.0)))
+        );
+        let variac = find_param("Amp", "DISTORT_VARIAC").unwrap();
+        assert_eq!(variac.to_raw(120.0).unwrap(), 45874);
+        let predelay = find_param("Reverb", "REVERB_PREDELAY").unwrap();
+        assert_eq!(predelay.range(), Some((0.0, 1000.0)));
+        // Whole semitones: the unit cuts toward zero, so a value aims at the
+        // middle of its step. Shift 9 starts between raw 44992 and 45056.
+        let shift = find_param("Pitch", "PITCH_SHIFT1").unwrap();
+        assert!(shift.stepped);
+        assert!(shift.to_raw(9.0).unwrap() > 45056);
+        assert!(shift.to_raw(-11.0).unwrap() < 16384 + 1365);
+        assert_eq!(shift.to_raw(24.0).unwrap(), RAW_MAX);
+        assert_eq!(shift.to_raw(0.0).unwrap(), 32767);
+        // The Delay time stays from the catalog: tempo-synced when measured.
+        assert!(!find_param("Delay", "DELAY_TIME").unwrap().measured);
     }
 
     #[test]

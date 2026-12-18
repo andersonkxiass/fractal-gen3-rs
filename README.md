@@ -155,17 +155,46 @@ channels, one size per family, read from the unit) among the families placed
 in the grid, so Input, Output and Vol/Pan decode as such; the TypeScript
 decoder names the first two PEQ and Vol/Pan by width.
 
-Every parameter set is answered with the value as the unit shows it ("30.59
-sec"); `fg3 device ... set` and `fm3_set_param` return it as `echo.text`, so a
-scale can be checked against the unit. Reverb time, measured that way: linear,
-0.1 s at raw 0 to 100 s at raw 65534, as the catalog says.
+Also confirmed on an FM3: the type lists (Amp and Delay at id 6, Reverb,
+Chorus and Drive at id 0, Comp at id 12), the Delay time scale (id 8,
+0..8000 ms), and ten named offline edits that the unit reported back unchanged
+after loading the file.
 
-Confirmed on an FM3: the type lists (Amp and Delay at id 6, Reverb, Chorus and
-Drive at id 0, Comp at id 12), the Delay time scale, and ten named offline
-edits (types in the header and in later channels, knobs, mix, time) that the
-unit reported back unchanged after loading the file. Other units and ranges
-are the editor catalog's display conventions, not measured; a parameter
-without a known range takes raw values only.
+### Measured scales
+
+Every parameter set is answered with the value as the unit shows it ("30.59
+sec"); `fg3 device ... set` and `fm3_set_param` return it as `echo.text`.
+`fg3 device PORT sweep` uses it to measure scales: it sets each continuous
+parameter of every block to 9 points across its raw range, records the text and
+puts the parameter back (nothing is stored). `tools/fm3-scales.py` fits each
+result to whole steps, a line or a log10 curve and writes
+`tools/fm3-scales.json`, which `tools/gen-params.mjs` merges over the catalog:
+
+```sh
+fg3 device auto sweep > sweep.json
+python3 tools/fm3-scales.py sweep.json tools/fm3-scales.json
+node tools/gen-params.mjs ~/mcp-midi-control
+```
+
+On an FM3 with firmware 12, 853 of 1,003 continuous parameters (Param
+`measured`) fit one of the three. Converted back with `to_raw`, 4,250 of 4,251
+test values across them displayed as asked; the other displayed to one decimal
+less than asked. What the measurement changed:
+
+- 629 parameters had no catalog range and now take display values.
+- Cut and corner frequencies, LFO rates, attack and release times and the
+  Delay master time map logarithmically (Reverb High Cut: 2000 Hz at the
+  midpoint), where the catalog had them linear.
+- About 30 ranges differ from the catalog, e.g. Reverb pre-delay 0..1000 ms
+  (not 250), Amp Variac 50..150 %, Input Dynamics -10..10, Comp level
+  -20..20 dB, Gate attack 0.1..1000 ms, Tremolo width 0..400 %.
+- Semitone shifts, tap counts and Cab IR numbers show whole steps, cut toward
+  zero (`stepped`); `to_raw` aims at the middle of the step.
+
+Left to the catalog: 68 lists that show words, 77 values that showed no text
+or a tempo-synced time (the Delay time, confirmed separately), 2 constants
+and 4 other curves. Ranges were measured with the types of the preset loaded
+at the time; a type may change a range, so the echo text stays the reference.
 
 ## FM3 Remote (apps/)
 

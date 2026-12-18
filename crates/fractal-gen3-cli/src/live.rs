@@ -24,6 +24,9 @@ device commands (PORT is a serial device path, or `auto`):
   fg3 device PORT channel BLOCK [A..D]      read or set the channel the current scene uses
   fg3 device PORT bypass BLOCK [on|off]     read or set bypass in the current scene
   fg3 device PORT store SLOT                store the working buffer
+  fg3 device PORT sweep [BLOCK...]          set each continuous parameter to 9 points and record
+                                            the unit's display text, restoring it after
+                                            (input of tools/fm3-scales.py; does not store)
   fg3 device PORT raw FILE.syx              send bytes unchecked, list every reply (diagnostics)";
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -62,6 +65,7 @@ pub fn run(port: &str, args: &[String]) -> Res<Value> {
     let mut d = open(port)?;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     Ok(match a.as_slice() {
+        ["sweep", blocks @ ..] => sweep(&mut d, blocks)?,
         ["info"] => {
             let (slot, name) = d.current_preset()?;
             json!({ "slot": slot, "name": name, "scene": d.scene()? })
@@ -157,4 +161,39 @@ pub fn run(port: &str, args: &[String]) -> Res<Value> {
         }
         _ => return Err(USAGE.into()),
     })
+}
+
+/// Raw values a sweep sets: both ends and points between.
+const SWEEP_POINTS: [u16; 9] = [0, 1638, 6553, 16384, 26214, 32767, 45874, 58981, 65534];
+
+/// Sets each continuous parameter of the blocks (all when none is named) to
+/// [`SWEEP_POINTS`] on the current channel and records what the unit shows,
+/// then puts the parameter back.
+fn sweep(d: &mut Device<SerialTransport>, blocks: &[&str]) -> Res<Value> {
+    let all: Vec<&str> = fractal_gen3::params::blocks().collect();
+    let blocks = if blocks.is_empty() { &all[..] } else { blocks };
+    let mut out = Vec::new();
+    for &block in blocks {
+        let eid = block_id(block)?;
+        let r = d.read_block(eid)?;
+        let n = r.values.len();
+        let (stride, ch) = if n > 0 && n % 4 == 0 {
+            (n / 4, d.channel(eid)? as usize)
+        } else {
+            (n, 0)
+        };
+        let mut seen = std::collections::HashSet::new();
+        for p in fractal_gen3::params::block_params(block) {
+            if p.is_discrete() || p.id as usize >= stride || !seen.insert(p.id) {
+                continue;
+            }
+            let mut points = Vec::new();
+            for raw in SWEEP_POINTS {
+                points.push(json!([raw, d.set_param_raw(eid, p.id, raw)?.text]));
+            }
+            d.set_param_raw(eid, p.id, r.values[ch * stride + p.id as usize])?;
+            out.push(json!({ "block": block, "id": p.id, "symbol": p.symbol, "catalog_unit": p.unit, "points": points }));
+        }
+    }
+    Ok(Value::Array(out))
 }
