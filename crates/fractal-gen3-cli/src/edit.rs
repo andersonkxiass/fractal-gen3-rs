@@ -7,6 +7,7 @@ pub const USAGE: &str = "\
 edits:
   --name TEXT                      preset name
   --slot N | --edit-buffer         where the file is written when sent
+  --clear                          empty the preset: nothing on the grid, named <EMPTY>
   --scene-name S=TEXT              scene 1..8 name
   --type BLOCK:CH=NAME|ID          block type of channel A..D, e.g. Delay:B=\"Stereo Tape\"
   --move-scene FROM:TO             move a scene to another position, with its name,
@@ -38,6 +39,11 @@ fn apply_edits(preset: &mut Preset, args: &[String]) -> Res<Vec<String>> {
     let mut log = Vec::new();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
+        if flag == "--clear" {
+            preset.clear();
+            log.push("cleared: nothing on the grid, named <EMPTY>, no scene names".into());
+            continue;
+        }
         if flag == "--edit-buffer" {
             preset.set_target(Target::EditBuffer);
             log.push("target edit buffer".into());

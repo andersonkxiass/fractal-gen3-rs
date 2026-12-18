@@ -21,7 +21,7 @@ pub mod protocol;
 pub mod serial;
 mod tables;
 
-pub use author::{EditError, ParamValue, Preset, TransplantReport};
+pub use author::{EMPTY_NAME, EditError, ParamValue, Preset, TransplantReport};
 pub use body::{PresetBody, decode_body};
 pub use container::{PresetDump, RawPatch, Target};
 pub use error::Error;

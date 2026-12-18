@@ -168,6 +168,27 @@ fn names_target_and_scene_state_read_back() {
 }
 
 #[test]
+fn a_cleared_preset_reads_as_empty() {
+    let mut p = scene_preset();
+    p.clear();
+    let d = reread(&p);
+    assert!(d.crc_valid);
+    assert_eq!(d.preset_name, fractal_gen3::EMPTY_NAME);
+    assert!(
+        d.body.grid.as_ref().unwrap().is_empty(),
+        "nothing on the grid"
+    );
+    assert!(
+        d.body
+            .scene_names
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(String::is_empty)
+    );
+}
+
+#[test]
 fn long_names_are_cut_to_their_fields() {
     let mut p = base();
     p.set_name(&"x".repeat(40));

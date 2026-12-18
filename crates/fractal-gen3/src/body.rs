@@ -584,7 +584,8 @@ mod ser {
 
 // ── decoding ───────────────────────────────────────────────────────────
 
-const GRID_BASE: usize = 0x104;
+/// Body offset of the grid: (effect id, routing) word pairs, column by column.
+pub(crate) const GRID_BASE: usize = 0x104;
 
 fn parse_grid(data: &[u8], rows: usize, cols: usize) -> Vec<GridCell> {
     let mut out = Vec::new();

@@ -6,7 +6,7 @@ use fractal_gen3::body::MODEL_FM3;
 use fractal_gen3::device::Device;
 use fractal_gen3::protocol::effect_id;
 use fractal_gen3::serial::SerialTransport;
-use fractal_gen3::{DecodedPreset, PresetDump};
+use fractal_gen3::{DecodedPreset, EMPTY_NAME, Preset, PresetDump, Target};
 use serde_json::{Value, json};
 
 pub const USAGE: &str = "\
@@ -24,6 +24,8 @@ device commands (PORT is a serial device path, or `auto`):
   fg3 device PORT channel BLOCK [A..D]      read or set the channel the current scene uses
   fg3 device PORT bypass BLOCK [on|off]     read or set bypass in the current scene
   fg3 device PORT store SLOT                store the working buffer
+  fg3 device PORT erase SLOT BACKUP.syx     save the slot to BACKUP.syx (which must not exist),
+                                            then empty it, as the editor's clear-preset does
   fg3 device PORT sweep [BLOCK...]          set each continuous parameter to 9 points and record
                                             the unit's display text, restoring it after
                                             (input of tools/fm3-scales.py; does not store)
@@ -157,12 +159,44 @@ pub fn run(port: &str, args: &[String]) -> Res<Value> {
                 .collect();
             json!({ "sent": file, "replies": hex })
         }
+        ["erase", s, backup] => erase(&mut d, slot(s)?, backup)?,
         ["store", s] => {
             d.store_preset(slot(s)?)?;
             json!({ "stored": s.parse::<u16>()? })
         }
         _ => return Err(USAGE.into()),
     })
+}
+
+/// Saves a slot to `backup`, then writes an empty preset there and checks the
+/// unit lists it as empty.
+fn erase(d: &mut Device<SerialTransport>, n: u16, backup: &str) -> Res<Value> {
+    if std::path::Path::new(backup).exists() {
+        return Err(format!("{backup} exists; name a new file for the backup").into());
+    }
+    let was = d.preset_name(n)?;
+    if was.is_empty() || was == EMPTY_NAME {
+        return Ok(json!({ "slot": n, "already_empty": true }));
+    }
+    let dump = d.export_preset(n)?;
+    let bytes = dump.to_bytes();
+    let check = DecodedPreset::from_dump(&dump)?;
+    if !check.crc_valid {
+        return Err(
+            format!("the export of slot {n} has a bad checksum; nothing was changed").into(),
+        );
+    }
+    std::fs::write(backup, &bytes)?;
+
+    let mut p = Preset::from_dump(dump)?;
+    p.clear();
+    p.set_target(Target::Slot(n));
+    d.send_dump(&p.to_dump()?)?;
+    let now = d.preset_name(n)?;
+    if now != EMPTY_NAME {
+        return Err(format!("slot {n} still reads {now:?}; the backup is in {backup}").into());
+    }
+    Ok(json!({ "slot": n, "was": was, "backup": backup, "now": now }))
 }
 
 /// Raw values a sweep sets: both ends and points between.

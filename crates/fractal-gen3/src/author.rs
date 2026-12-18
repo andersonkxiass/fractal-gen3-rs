@@ -25,6 +25,9 @@ const SCENE_NAME_LEN: usize = 32;
 const PRESET_NAME_MAX: usize = RAW_PATCH_NAME_LEN - 1;
 
 /// The modifier table: 12 entries of 48 words.
+/// The name preset lists show for an empty slot.
+pub const EMPTY_NAME: &str = "<EMPTY>";
+
 const MOD_TABLE: usize = 0x240 + 502 * 2;
 const MOD_ENTRY_BYTES: usize = 48 * 2;
 const MOD_ENTRIES: usize = 12;
@@ -208,6 +211,22 @@ impl Preset {
         let bytes = &name.as_bytes()[..name.len().min(SCENE_NAME_LEN)];
         field[..bytes.len()].copy_from_slice(bytes);
         Ok(())
+    }
+
+    /// Empties the preset the way the editor's "clear preset" does: nothing on
+    /// the grid, named [`EMPTY_NAME`], no scene names. Block data stays in the body
+    /// but nothing places it, so the preset is silent, and preset lists show the
+    /// slot as empty. (The all-zero dump a never-used slot exports as is
+    /// acknowledged by the unit but ignored, so it cannot erase a slot.)
+    pub fn clear(&mut self) {
+        let profile = DeviceProfile::for_model(self.dump.model_id);
+        let end =
+            (body::GRID_BASE + profile.grid_rows * profile.grid_cols * 4).min(self.body.len());
+        self.body[body::GRID_BASE.min(end)..end].fill(0);
+        self.set_name(EMPTY_NAME);
+        for scene in 1..=8 {
+            self.set_scene_name(scene, "").expect("scenes 1..8 exist");
+        }
     }
 
     pub fn target(&self) -> Target {

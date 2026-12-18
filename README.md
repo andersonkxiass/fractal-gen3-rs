@@ -240,6 +240,20 @@ differed. Scene MIDI messages (effect 190) are not part of a preset on the FM3:
 a message set and stored stayed when another preset was loaded, so they do not
 move with a scene.
 
+### Erasing a slot
+
+`fg3 device PORT erase SLOT BACKUP.syx` saves the slot to a new file, then
+writes an empty preset there and checks that the unit lists it as `<EMPTY>`.
+It refuses a backup file that exists, and does nothing to a slot that is
+already empty. `Preset::clear` (`fg3 edit --clear` for files) makes the empty
+preset the way the editor's clear-preset does: nothing on the grid, named
+`<EMPTY>`, no scene names. The blocks stay in the file but nothing places them,
+so the preset is silent.
+
+The unit does not accept what it exports for a never-used slot (an all-zero
+body): it acknowledges the dump and keeps the old preset. Checked on an FM3:
+16 slots erased this way listed as `<EMPTY>` and loaded without complaint.
+
 ## FM3 Remote (apps/)
 
 A Kotlin Multiplatform app on top of the Rust library. One screen, shared by
