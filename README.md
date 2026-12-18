@@ -196,6 +196,34 @@ or a tempo-synced time (the Delay time, confirmed separately), 2 constants
 and 4 other curves. Ranges were measured with the types of the preset loaded
 at the time; a type may change a range, so the echo text stays the reference.
 
+### List options
+
+`fg3 device PORT lists BLOCK` names the options of list parameters: setting
+ordinal 1 echoes 1/(options - 1), and each ordinal is then set and its display
+text recorded; a parameter counts as a list when every echo is
+ordinal/(options - 1). `tools/fm3-lists.py` collects the reads into
+`tools/fm3-lists.json`, which `tools/gen-params.mjs` merges (Param `options`):
+
+```sh
+fg3 device auto lists Delay > lists/Delay.json      # one block per run
+python3 tools/fm3-lists.py lists/*.json tools/fm3-lists.json
+```
+
+On an FM3 with firmware 12 this named 270 lists, among them parameters the
+catalog had as continuous or unverified (Delay Config, Amp feedback and drive
+types, Cab mute and mode). Setting the first, middle and last option of each by
+name showed that option on the unit in 940 of 949 checks; the misses were the
+Pitch harmony intervals, whose names repeat (left unnamed), and one late echo.
+Names are accepted wherever values are (`fg3 device ... set`, `fm3_set_param`,
+`edit --set`, `preset_edit` values) and shown by `fm3_read_block` and
+`preset_read_block`.
+
+Left out of the read: type and model lists (named by the type tables),
+bypass, bypass mode and scene-ignore settings, and the Input, Output and
+Looper blocks. Read one block per run: stepping through every list of every
+block in one fast run once left an FM3 unresponsive over USB until it was
+powered off; one block at a time, paced, it worked through all of them.
+
 ## FM3 Remote (apps/)
 
 A Kotlin Multiplatform app on top of the Rust library. One screen, shared by

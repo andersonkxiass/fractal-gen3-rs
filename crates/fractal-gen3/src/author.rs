@@ -398,11 +398,9 @@ impl Preset {
         let raw = match value {
             ParamValue::Raw(r) => r,
             ParamValue::Name(n) if p.is_type() => {
-                body::find_type(family, n).map_err(EditError::UnknownType)?
+                p.find_ordinal(family, n).map_err(EditError::UnknownType)?
             }
-            ParamValue::Name(_) => {
-                return Err(EditError::Param(format!("{} takes a number", p.symbol)));
-            }
+            ParamValue::Name(n) => p.find_ordinal(family, n).map_err(EditError::Param)?,
             ParamValue::Value(v) if p.is_discrete() => {
                 if v < 0.0 || v.fract() != 0.0 || v > u16::MAX as f64 {
                     return Err(EditError::Param(format!(

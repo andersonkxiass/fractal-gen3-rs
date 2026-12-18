@@ -120,7 +120,7 @@ pub fn list() -> Value {
         tool(
             "fm3_set_param",
             "Sets a parameter of a block on its current channel. `param` is a name (caption or symbol, see preset_params) or a \
-             live id. Give `value` in display units (knob 0..10, dB, ms, Hz, %...; a type name or ordinal for lists), or `raw` \
+             live id. Give `value` in display units (knob 0..10, dB, ms, Hz, %...; an option name, type name or ordinal for lists; preset_params lists the options), or `raw` \
              (0..65534) for a parameter without a known range. Unsaved until fm3_store_preset.",
             json!({
                 "block": block,
@@ -189,7 +189,7 @@ pub fn list() -> Value {
                 "values": { "type": "array", "items": { "type": "object", "properties": {
                     "block": block, "channel": channel,
                     "param": { "type": ["string", "integer"], "description": "Name, symbol or live id (see preset_params)" },
-                    "value": { "type": ["number", "string"], "description": "Display units, an ordinal for lists, or a type name" },
+                    "value": { "type": ["number", "string"], "description": "Display units, an ordinal or option name for lists, or a type name" },
                     "raw": { "type": "integer", "minimum": 0, "maximum": 65535 } },
                     "required": ["block", "channel", "param"] } },
                 "params": { "type": "array", "items": { "type": "object", "properties": {
@@ -529,6 +529,9 @@ fn is_type_param(p: &Param) -> bool {
 
 fn param_json(p: &Param) -> Value {
     let mut v = json!({ "id": p.id, "name": p.name, "symbol": p.symbol, "unit": p.unit });
+    if !p.options.is_empty() {
+        v["options"] = json!(p.options);
+    }
     if let Some((lo, hi)) = p.range() {
         v["min"] = json!(lo);
         v["max"] = json!(hi);
@@ -554,24 +557,16 @@ fn set_param(args: &Value) -> Res {
         Raw(u16),
     }
     let write = match (args.get("value"), opt_u64(args, "raw")?) {
-        (Some(Value::String(name)), None) if is_type_param(p) => {
-            let id = fractal_gen3::body::find_type(family, name)?;
-            Write::Ordinal(
-                id,
-                fractal_gen3::body::type_name(family, id).map(String::from),
-            )
+        (Some(Value::String(name)), None) if p.is_discrete() => {
+            let o = p.find_ordinal(family, name)?;
+            Write::Ordinal(o, p.ordinal_name(family, o).map(String::from))
         }
         (Some(Value::Number(n)), None) if p.is_discrete() => {
             let o = n
                 .as_u64()
                 .filter(|&o| o <= u16::MAX as u64)
-                .ok_or("a list value must be an ordinal (0, 1, 2...)")?;
-            let name = if is_type_param(p) {
-                fractal_gen3::body::type_name(family, o as u16).map(String::from)
-            } else {
-                None
-            };
-            Write::Ordinal(o as u16, name)
+                .ok_or("a list value must be an ordinal (0, 1, 2...) or an option name")?;
+            Write::Ordinal(o as u16, p.ordinal_name(family, o as u16).map(String::from))
         }
         (Some(Value::Number(n)), None) => Write::Raw(p.to_raw(n.as_f64().unwrap_or(f64::NAN))?),
         (None, Some(r)) if r <= 65534 => Write::Raw(r as u16),
@@ -585,7 +580,7 @@ fn set_param(args: &Value) -> Res {
             out["echo"] = json!(dev(d.set_param_ordinal(eid, p.id, o))?);
             out["ordinal"] = json!(o);
             if let Some(name) = name {
-                out["type_name"] = json!(name);
+                out[if p.is_type() { "type_name" } else { "option" }] = json!(name);
             }
         }
         Write::Raw(r) => {
@@ -632,6 +627,8 @@ fn named_values(
                     v["unit"] = json!(p.unit);
                 } else if is_type_param(p) {
                     v["type_name"] = json!(fractal_gen3::body::type_name(family, raw));
+                } else if let Some(o) = p.ordinal_name(family, raw) {
+                    v["option"] = json!(o);
                 }
             }
             named.push(v);

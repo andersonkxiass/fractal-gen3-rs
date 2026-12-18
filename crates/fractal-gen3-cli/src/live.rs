@@ -27,6 +27,8 @@ device commands (PORT is a serial device path, or `auto`):
   fg3 device PORT sweep [BLOCK...]          set each continuous parameter to 9 points and record
                                             the unit's display text, restoring it after
                                             (input of tools/fm3-scales.py; does not store)
+  fg3 device PORT lists [BLOCK...]          read the options of each list parameter by setting every
+                                            ordinal, restoring it after (input of tools/fm3-lists.py)
   fg3 device PORT raw FILE.syx              send bytes unchecked, list every reply (diagnostics)";
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -66,6 +68,7 @@ pub fn run(port: &str, args: &[String]) -> Res<Value> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     Ok(match a.as_slice() {
         ["sweep", blocks @ ..] => sweep(&mut d, blocks)?,
+        ["lists", blocks @ ..] => lists(&mut d, blocks)?,
         ["info"] => {
             let (slot, name) = d.current_preset()?;
             json!({ "slot": slot, "name": name, "scene": d.scene()? })
@@ -109,10 +112,9 @@ pub fn run(port: &str, args: &[String]) -> Res<Value> {
             if p.is_discrete() {
                 let ord = match value.parse::<u16>() {
                     Ok(o) => o,
-                    Err(_) if p.is_type() => fractal_gen3::body::find_type(family, value)?,
-                    Err(_) => return Err(format!("{} takes an ordinal", p.symbol).into()),
+                    Err(_) => p.find_ordinal(family, value)?,
                 };
-                json!({ "param": p.symbol, "ordinal": ord, "echo": d.set_param_ordinal(id, p.id, ord)? })
+                json!({ "param": p.symbol, "ordinal": ord, "option": p.ordinal_name(family, ord), "echo": d.set_param_ordinal(id, p.id, ord)? })
             } else {
                 let raw = p.to_raw(value.parse()?)?;
                 json!({ "param": p.symbol, "raw": raw, "echo": d.set_param_raw(id, p.id, raw)? })
@@ -193,6 +195,81 @@ fn sweep(d: &mut Device<SerialTransport>, blocks: &[&str]) -> Res<Value> {
             }
             d.set_param_raw(eid, p.id, r.values[ch * stride + p.id as usize])?;
             out.push(json!({ "block": block, "id": p.id, "symbol": p.symbol, "catalog_unit": p.unit, "points": points }));
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+/// Parameters a list read leaves alone: type and model lists (named by the
+/// type tables; stepping through them quickly hung an FM3 once), bypass and
+/// scene-ignore settings.
+fn skip_in_list_read(p: &fractal_gen3::params::Param) -> bool {
+    p.is_type() || p.symbol.contains("BYPASS") || p.symbol.contains("SCENEIGNORE")
+}
+
+/// Waits a little after each set so the unit is not flooded.
+fn paced<T>(r: T) -> T {
+    std::thread::sleep(Duration::from_millis(25));
+    r
+}
+
+/// Most options a list read will step through.
+const LIST_LIMIT: usize = 2048;
+
+/// Reads the options of list parameters: lists and counts, and continuous
+/// parameters without a measured scale. Ordinal 1 echoes 1/(options - 1);
+/// each ordinal is then set and its text recorded. A parameter is a list when
+/// every echo is ordinal/(options - 1). The parameter is restored after.
+fn lists(d: &mut Device<SerialTransport>, blocks: &[&str]) -> Res<Value> {
+    let all: Vec<&str> = fractal_gen3::params::blocks().collect();
+    let blocks = if blocks.is_empty() { &all[..] } else { blocks };
+    let mut out = Vec::new();
+    for &block in blocks {
+        let eid = block_id(block)?;
+        let r = d.read_block(eid)?;
+        let n = r.values.len();
+        let (stride, ch) = if n > 0 && n % 4 == 0 {
+            (n / 4, d.channel(eid)? as usize)
+        } else {
+            (n, 0)
+        };
+        let mut seen = std::collections::HashSet::new();
+        for p in fractal_gen3::params::block_params(block) {
+            if (!p.is_discrete() && p.measured)
+                || p.id as usize >= stride
+                || !seen.insert(p.id)
+                || skip_in_list_read(p)
+            {
+                continue;
+            }
+            let orig = r.values[ch * stride + p.id as usize];
+            let first = paced(d.set_param_ordinal(eid, p.id, 1))?;
+            let count = if first.value > 0.0 && first.value <= 1.0 {
+                (1.0 / first.value as f64).round() as usize + 1
+            } else {
+                0
+            };
+            let mut options = Vec::new();
+            let mut even = (2..=LIST_LIMIT).contains(&count);
+            if even {
+                for k in 0..count {
+                    let e = paced(d.set_param_ordinal(eid, p.id, k as u16))?;
+                    if (e.value as f64 - k as f64 / (count - 1) as f64).abs() > 1e-4 {
+                        even = false;
+                        break;
+                    }
+                    options.push(e.text.unwrap_or_default());
+                }
+            }
+            if p.is_discrete() || even {
+                d.set_param_ordinal(eid, p.id, orig)?;
+            } else {
+                d.set_param_raw(eid, p.id, orig)?;
+            }
+            out.push(json!({
+                "block": block, "id": p.id, "symbol": p.symbol, "catalog_unit": p.unit,
+                "list": even, "options": if even { json!(options) } else { Value::Null },
+            }));
         }
     }
     Ok(Value::Array(out))

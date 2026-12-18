@@ -66,6 +66,9 @@ pub struct Param {
     pub measured: bool,
     /// The unit shows whole steps, cutting the value toward zero.
     pub stepped: bool,
+    /// Option names of a list, by ordinal, as the unit shows them (empty when
+    /// not read; type lists are named by [`crate::body::type_name`]).
+    pub options: &'static [&'static str],
 }
 
 /// An f32 range bound as the decimal it was written as (0.1, not 0.10000000149).
@@ -95,6 +98,54 @@ impl Param {
         self.symbol
             .split_once('_')
             .is_some_and(|(_, rest)| rest == "TYPE")
+    }
+
+    /// Name of a list ordinal: a type name for the block's type, else an option.
+    pub fn ordinal_name(&self, block: &str, ordinal: u16) -> Option<&'static str> {
+        if self.is_type() {
+            crate::body::type_name(family(block), ordinal)
+        } else {
+            self.options.get(ordinal as usize).copied()
+        }
+    }
+
+    /// Ordinal of a list option or type name: an exact match (case ignored),
+    /// else a unique partial one.
+    pub fn find_ordinal(&self, block: &str, name: &str) -> Result<u16, String> {
+        if self.is_type() {
+            return crate::body::find_type(family(block), name);
+        }
+        if self.options.is_empty() {
+            return Err(format!("{} takes a number", self.symbol));
+        }
+        let q = name.trim().to_lowercase();
+        let pos = |f: &dyn Fn(&str) -> bool| -> Vec<usize> {
+            (0..self.options.len())
+                .filter(|&i| f(&self.options[i].to_lowercase()))
+                .collect()
+        };
+        let exact = pos(&|o| o == q);
+        let found = if exact.is_empty() {
+            pos(&|o| o.contains(&q))
+        } else {
+            exact
+        };
+        match found.as_slice() {
+            [i] => Ok(*i as u16),
+            [] => Err(format!(
+                "{}: no option {name:?}; options: {}",
+                self.symbol,
+                self.options.join(", ")
+            )),
+            many => Err(format!(
+                "{}: {name:?} matches {}",
+                self.symbol,
+                many.iter()
+                    .map(|&i| self.options[i])
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     /// Raw value (0..=65534) of a display value.
@@ -247,6 +298,40 @@ mod tests {
         assert_eq!(shift.to_raw(0.0).unwrap(), 32767);
         // The Delay time stays from the catalog: tempo-synced when measured.
         assert!(!find_param("Delay", "DELAY_TIME").unwrap().measured);
+    }
+
+    #[test]
+    fn list_options_were_read_on_the_unit() {
+        let config = find_param("Delay", "DELAY_CONFIG").unwrap();
+        assert_eq!(config.unit, Unit::Enum, "the catalog had it unverified");
+        assert_eq!(config.options.len(), 8);
+        assert_eq!(config.find_ordinal("Delay", "ping-pong"), Ok(2));
+        assert_eq!(config.ordinal_name("Delay", 7), Some("SURROUND"));
+        let sat = find_param("Amp", "DISTORT_SATSWITCH").unwrap();
+        assert_eq!(sat.find_ordinal("Amp", "ON (IDEAL)"), Ok(2));
+        assert_eq!(sat.find_ordinal("Amp", "on"), Ok(1), "exact beats partial");
+        assert!(
+            find_param("Chorus", "CHORUS_TEMPO")
+                .unwrap()
+                .find_ordinal("Chorus", "1/64")
+                .is_ok()
+        );
+        assert!(
+            find_param("Pitch", "PITCH_HARM1")
+                .unwrap()
+                .options
+                .is_empty(),
+            "names repeat"
+        );
+        // Type lists keep the type table's names.
+        let ty = find_param("Reverb", "type").unwrap();
+        assert_eq!(ty.ordinal_name("Reverb", 5), Some("Large Hall"));
+        assert!(
+            find_param("Delay", "DELAY_TIME")
+                .unwrap()
+                .find_ordinal("Delay", "x")
+                .is_err()
+        );
     }
 
     #[test]
