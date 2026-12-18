@@ -997,10 +997,7 @@ mod tests {
         assert_eq!(block_id("Delay2").unwrap(), 71);
         assert!(block_id("Nope").is_err());
         assert_eq!(timestamp().len(), 15);
-        assert_eq!(
-            safe_name("My Clean Vox (4.0)"),
-            "My-Clean-Vox-4-0"
-        );
+        assert_eq!(safe_name("My Clean Vox (4.0)"), "My-Clean-Vox-4-0");
         assert!(
             !preset_types(&json!({ "block": "Delay", "query": "tape" })).unwrap()["types"]
                 .as_array()

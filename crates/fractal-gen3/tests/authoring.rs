@@ -292,6 +292,19 @@ fn cleared_modifiers_keep_marker_and_slot_index() {
 }
 
 #[test]
+fn transplant_leaves_the_next_blocks_scene_1_channel() {
+    let mut p = base();
+    p.set_scene_channel("Delay", 1, 'C').unwrap();
+    p.transplant_amp(&donor(), None).unwrap();
+    let delay = block(&reread(&p), "Delay").clone();
+    assert_eq!(
+        delay.scene_channels.unwrap()[0],
+        2,
+        "the Delay right after the Cab keeps channel C in scene 1"
+    );
+}
+
+#[test]
 fn transplant_keeps_the_donor_scene_map_by_default() {
     let mut p = base();
     let report = p.transplant_amp(&donor(), None).unwrap();

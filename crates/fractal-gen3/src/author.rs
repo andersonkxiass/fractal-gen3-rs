@@ -586,7 +586,16 @@ impl Preset {
                 "the Cab must follow the Amp".into(),
             ));
         }
-        self.body[start..end].copy_from_slice(&donor.body[start..end]);
+        // A block right after the Cab keeps its scene 1 channel, which is the word
+        // just before its header: it belongs to that block, not to the Cab.
+        let next_here = self
+            .decode()
+            .blocks
+            .into_iter()
+            .flatten()
+            .any(|b| b.offset == end);
+        let copy_end = if next_here { end - 2 } else { end };
+        self.body[start..copy_end].copy_from_slice(&donor.body[start..copy_end]);
 
         let channels = match scene_channels {
             Some(c) => c,
