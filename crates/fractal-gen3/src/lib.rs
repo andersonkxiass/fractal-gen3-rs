@@ -16,6 +16,7 @@ pub mod container;
 pub mod device;
 mod error;
 pub mod params;
+pub mod place;
 pub mod protocol;
 #[cfg(feature = "serial")]
 pub mod serial;
@@ -25,6 +26,7 @@ pub use author::{EMPTY_NAME, EditError, ParamValue, Preset, TransplantReport};
 pub use body::{PresetBody, decode_body};
 pub use container::{PresetDump, RawPatch, Target};
 pub use error::Error;
+pub use place::PlacedBlock;
 
 /// A fully decoded preset: framing facts, the raw-patch check, and the body.
 #[derive(Debug, Clone, PartialEq)]

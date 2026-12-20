@@ -17,7 +17,17 @@ edits:
   --param BLOCK:CH:P=RAW           raw value of stored column P (live id - 6)
   --delay-ms CH=MS                 delay time of a channel
   --channel BLOCK:S=CH             channel the block uses in scene S
-  --bypass BLOCK:S=on|off          bypass the block in scene S (on = bypassed)";
+  --bypass BLOCK:S=on|off          bypass the block in scene S (on = bypassed)
+                                   (BLOCK may name an instance for --channel/--bypass: \"Drive 2\")
+  --add-block SPEC@R:C[,FLAG]=DONOR.syx[#DONOR_SPEC]
+                                   add block SPEC (e.g. \"Drive 2\") at grid row R, column C, copied
+                                   from the donor's DONOR_SPEC (default: SPEC); the cell must be empty
+                                   (then FLAG is needed: bit r = takes row r of the previous column)
+                                   or a shunt (FLAG defaults to the shunt's)
+  --remove-block SPEC              remove a block; its grid cell becomes a shunt
+  --copy-channel SPEC:FROM=TO      copy every parameter of a channel to another, e.g. \"Drive 2:B=A\"
+  --move-cell R:C=R:C              move a grid cell (block or shunt) to an empty cell or a shunt
+  --grid-cell R:C=ID,FLAG          write a grid cell as is (0 = empty, 1024+ = shunt)";
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -121,7 +131,15 @@ fn apply_edits(preset: &mut Preset, args: &[String]) -> Res<Vec<String>> {
             "--channel" => {
                 let (lhs, ch) = split_once(value, '=', flag)?;
                 let (block, scene) = split_once(lhs, ':', flag)?;
-                preset.set_scene_channel(block, scene.parse()?, one_char(ch, flag)?)?;
+                if block.trim_end().ends_with(|c: char| c.is_ascii_digit()) {
+                    preset.set_instance_scene_channel(
+                        block,
+                        scene.parse()?,
+                        one_char(ch, flag)?,
+                    )?;
+                } else {
+                    preset.set_scene_channel(block, scene.parse()?, one_char(ch, flag)?)?;
+                }
                 log.push(format!("{block} scene {scene} channel {ch}"));
             }
             "--bypass" => {
@@ -132,8 +150,71 @@ fn apply_edits(preset: &mut Preset, args: &[String]) -> Res<Vec<String>> {
                     "off" => false,
                     _ => return Err(format!("{flag}: expected on or off").into()),
                 };
-                preset.set_scene_bypass(block, scene.parse()?, bypassed)?;
+                if block.trim_end().ends_with(|c: char| c.is_ascii_digit()) {
+                    preset.set_instance_scene_bypass(block, scene.parse()?, bypassed)?;
+                } else {
+                    preset.set_scene_bypass(block, scene.parse()?, bypassed)?;
+                }
                 log.push(format!("{block} scene {scene} bypass {state}"));
+            }
+            "--add-block" => {
+                let (lhs, donor) = split_once(value, '=', flag)?;
+                let (spec, at) = split_once(lhs, '@', flag)?;
+                let (cell, route) = match at.split_once(',') {
+                    Some((c, f)) => (c, Some(f.parse::<u16>()?)),
+                    None => (at, None),
+                };
+                let (row, col) = split_once(cell, ':', flag)?;
+                let (file, donor_spec) = match donor.rsplit_once('#') {
+                    Some((f, s)) => (f, s),
+                    None => (donor, spec),
+                };
+                let donor_preset = Preset::from_syx(&crate::read(file)?)?;
+                let placed = preset.add_block(
+                    &donor_preset,
+                    donor_spec,
+                    spec,
+                    row.parse()?,
+                    col.parse()?,
+                    route,
+                )?;
+                log.push(format!(
+                    "added {} (id {}) at {}:{} route {} from {file} {donor_spec}: {} bytes at body offset {}{}",
+                    placed.name,
+                    placed.effect_id,
+                    placed.row,
+                    placed.col,
+                    placed.route_flag,
+                    placed.record_bytes,
+                    placed.record_offset,
+                    if placed.order_unverified { " (storage order inferred, not verified)" } else { "" }
+                ));
+            }
+            "--copy-channel" => {
+                let (lhs, to) = split_once(value, '=', flag)?;
+                let (spec, from) = lhs
+                    .rsplit_once(':')
+                    .ok_or("--copy-channel: expected SPEC:FROM=TO")?;
+                preset.copy_channel(spec, one_char(from, flag)?, one_char(to, flag)?)?;
+                log.push(format!("{spec} channel {from} copied to {to}"));
+            }
+            "--remove-block" => {
+                preset.remove_block(value)?;
+                log.push(format!("removed {value}"));
+            }
+            "--move-cell" => {
+                let (from, to) = split_once(value, '=', flag)?;
+                let (fr, fc) = split_once(from, ':', flag)?;
+                let (tr, tc) = split_once(to, ':', flag)?;
+                preset.move_grid_cell((fr.parse()?, fc.parse()?), (tr.parse()?, tc.parse()?))?;
+                log.push(format!("grid cell {from} moved to {to}"));
+            }
+            "--grid-cell" => {
+                let (at, v) = split_once(value, '=', flag)?;
+                let (r, c) = split_once(at, ':', flag)?;
+                let (id, f) = split_once(v, ',', flag)?;
+                preset.set_grid_cell(r.parse()?, c.parse()?, id.parse()?, f.parse()?)?;
+                log.push(format!("grid cell {at} = id {id}, route {f}"));
             }
             _ => return Err(format!("unknown option {flag}\n{USAGE}").into()),
         }

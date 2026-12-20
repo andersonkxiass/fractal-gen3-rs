@@ -174,7 +174,12 @@ pub fn list() -> Value {
         tool(
             "preset_edit",
             "Edits a .syx file offline and writes the result to `output`. Never touches the unit. \
-             Edits apply in this order: name, slot, scene_order, scene_names, types, values, params, delay_ms, scene_channels, scene_bypass. \
+             Edits apply in this order: name, slot, scene_order, scene_names, remove_blocks, move_cells, add_blocks, copy_channels, \
+             types, values, params, delay_ms, scene_channels, scene_bypass. \
+             Grid: `remove_blocks` turns each block's cell into a shunt; `move_cells` moves a block or shunt to an empty cell or a shunt; \
+             `add_blocks` copies a block (all 4 channels) from a donor .syx into an empty or shunt cell, as channel A engaged in every scene: \
+             set its scene_channels/scene_bypass after. Every placed block costs CPU even when bypassed: remove blocks bypassed in all scenes first. \
+             `copy_channels` copies a whole channel (type and hidden per-type settings). Instances: \"Drive2\" or \"Drive 2\". \
              `scene_order` [s1..s8] rearranges scenes: new scene n is old scene s_n, with its name, channels, bypass, level and controllers. \
              `values` sets parameters by name, as fm3_set_param does live.",
             json!({
@@ -184,6 +189,21 @@ pub fn list() -> Value {
                 "slot": { "description": "Destination slot when the file is sent, or \"edit_buffer\"", "oneOf": [slot, { "const": "edit_buffer" }] },
                 "scene_order": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 8 }, "minItems": 8, "maxItems": 8 },
                 "scene_names": { "type": "object", "description": "Scene number (1..8) to name", "additionalProperties": { "type": "string" } },
+                "remove_blocks": { "type": "array", "items": { "type": "string" }, "description": "Blocks to remove, e.g. [\"Chorus\", \"PEQ 2\"]" },
+                "move_cells": { "type": "array", "items": { "type": "object", "properties": {
+                    "from": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "[row, col]" },
+                    "to": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "[row, col]" } },
+                    "required": ["from", "to"] } },
+                "add_blocks": { "type": "array", "items": { "type": "object", "properties": {
+                    "block": { "type": "string", "description": "Block to create, e.g. \"Drive 2\"" },
+                    "row": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "col": { "type": "integer", "minimum": 0, "maximum": 11 },
+                    "route_flag": { "type": "integer", "minimum": 0, "maximum": 15, "description": "Bit r = takes row r of the previous column (main row 1 = 2). Required for an empty cell; a shunt keeps its own" },
+                    "donor": path,
+                    "donor_block": { "type": "string", "description": "Block of the donor to copy (default: `block`), e.g. \"Drive\"" } },
+                    "required": ["block", "row", "col", "donor"] } },
+                "copy_channels": { "type": "array", "items": { "type": "object", "properties": {
+                    "block": block, "from": channel, "to": channel }, "required": ["block", "from", "to"] } },
                 "types": { "type": "array", "items": { "type": "object", "properties": {
                     "block": block, "channel": channel,
                     "type": { "description": "Type id, or a name (exact, or a unique part of it)", "type": ["string", "integer"] } },
@@ -811,6 +831,63 @@ fn apply_edits(p: &mut Preset, args: &Value) -> Result<Vec<String>, String> {
             log.push(format!("scene {n} name {name}"));
         }
     }
+    for b in each(args, "remove_blocks")? {
+        let spec = b.as_str().ok_or("remove_blocks: names")?;
+        e(p.remove_block(spec))?;
+        log.push(format!("removed {spec}"));
+    }
+    for m in each(args, "move_cells")? {
+        let cell = |k: &str| -> Result<(usize, usize), String> {
+            let v: Vec<usize> = serde_json::from_value(m.get(k).cloned().unwrap_or(Value::Null))
+                .map_err(|_| format!("`{k}` must be [row, col]"))?;
+            match v[..] {
+                [r, c] => Ok((r, c)),
+                _ => Err(format!("`{k}` must be [row, col]")),
+            }
+        };
+        let (from, to) = (cell("from")?, cell("to")?);
+        e(p.move_grid_cell(from, to))?;
+        log.push(format!("grid cell {from:?} moved to {to:?}"));
+    }
+    for a in each(args, "add_blocks")? {
+        let spec = str_arg(a, "block")?;
+        let donor_file = str_arg(a, "donor")?;
+        let donor_spec = a.get("donor_block").and_then(Value::as_str).unwrap_or(spec);
+        let donor = Preset::from_syx(&read_file(donor_file)?).map_err(|e| e.to_string())?;
+        let flag = match opt_u64(a, "route_flag")? {
+            Some(f) => Some(u16::try_from(f).map_err(|_| "bad route_flag")?),
+            None => None,
+        };
+        let placed = p
+            .add_block(
+                &donor,
+                donor_spec,
+                spec,
+                u64_arg(a, "row")? as usize,
+                u64_arg(a, "col")? as usize,
+                flag,
+            )
+            .map_err(|e| e.to_string())?;
+        log.push(format!(
+            "added {} (id {}) at {}:{} route {} from {donor_file} {donor_spec}{}",
+            placed.name,
+            placed.effect_id,
+            placed.row,
+            placed.col,
+            placed.route_flag,
+            if placed.order_unverified {
+                " (storage order inferred, not verified)"
+            } else {
+                ""
+            }
+        ));
+    }
+    for c in each(args, "copy_channels")? {
+        let block = str_arg(c, "block")?;
+        let (from, to) = (channel_arg(c, "from")?, channel_arg(c, "to")?);
+        e(p.copy_channel(block, from, to))?;
+        log.push(format!("{block} channel {from} copied to {to}"));
+    }
     for t in each(args, "types")? {
         let block = str_arg(t, "block")?;
         let ch = channel_arg(t, "channel")?;
@@ -878,7 +955,11 @@ fn apply_edits(p: &mut Preset, args: &Value) -> Result<Vec<String>, String> {
             scene_arg(s)?,
             channel_arg(s, "channel")?,
         );
-        e(p.set_scene_channel(block, scene, ch))?;
+        if is_instance(block) {
+            e(p.set_instance_scene_channel(block, scene, ch))?;
+        } else {
+            e(p.set_scene_channel(block, scene, ch))?;
+        }
         log.push(format!("{block} scene {scene} channel {ch}"));
     }
     for s in each(args, "scene_bypass")? {
@@ -887,13 +968,22 @@ fn apply_edits(p: &mut Preset, args: &Value) -> Result<Vec<String>, String> {
             .get("bypassed")
             .and_then(Value::as_bool)
             .ok_or("`bypassed` is required")?;
-        e(p.set_scene_bypass(block, scene, bypassed))?;
+        if is_instance(block) {
+            e(p.set_instance_scene_bypass(block, scene, bypassed))?;
+        } else {
+            e(p.set_scene_bypass(block, scene, bypassed))?;
+        }
         log.push(format!(
             "{block} scene {scene} {}",
             if bypassed { "bypassed" } else { "engaged" }
         ));
     }
     Ok(log)
+}
+
+/// "Drive2" / "Drive 2": a numbered instance, edited through the block list.
+fn is_instance(block: &str) -> bool {
+    block.trim_end().ends_with(|c: char| c.is_ascii_digit())
 }
 
 fn save(p: &Preset, output: &str, log: Vec<String>, extra: Value) -> Res {

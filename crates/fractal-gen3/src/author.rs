@@ -115,23 +115,23 @@ pub struct TransplantReport {
 /// An editable preset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
-    dump: PresetDump,
-    raw_patch: Vec<u8>,
-    body: Vec<u8>,
+    pub(crate) dump: PresetDump,
+    pub(crate) raw_patch: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
-fn put_u16(data: &mut [u8], off: usize, v: u16) {
+pub(crate) fn put_u16(data: &mut [u8], off: usize, v: u16) {
     data[off..off + 2].copy_from_slice(&v.to_le_bytes());
 }
 
-fn channel_index(channel: char) -> Result<usize, EditError> {
+pub(crate) fn channel_index(channel: char) -> Result<usize, EditError> {
     body::CHANNEL_LETTERS
         .iter()
         .position(|&c| c == channel.to_ascii_uppercase())
         .ok_or(EditError::OutOfRange("channel"))
 }
 
-fn scene_index(scene: usize) -> Result<usize, EditError> {
+pub(crate) fn scene_index(scene: usize) -> Result<usize, EditError> {
     (1..=8)
         .contains(&scene)
         .then(|| scene - 1)

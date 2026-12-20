@@ -618,7 +618,7 @@ fn parse_grid(data: &[u8], rows: usize, cols: usize) -> Vec<GridCell> {
 }
 
 /// The block chain starts at the first of two consecutive 25x1 modifier slots.
-fn find_block_chain_start(data: &[u8]) -> Option<usize> {
+pub(crate) fn find_block_chain_start(data: &[u8]) -> Option<usize> {
     let size = (BLOCK_HEADER_WORDS + 25) * 2;
     let mut off = 0x200;
     while (off as isize) < data.len() as isize - 70 {
@@ -637,7 +637,10 @@ fn find_block_chain_start(data: &[u8]) -> Option<usize> {
 }
 
 /// Iterates the chain's block headers: (offset, cols, rows, size in bytes).
-fn chain_entries(data: &[u8], start: usize) -> impl Iterator<Item = (usize, u16, u16, usize)> + '_ {
+pub(crate) fn chain_entries(
+    data: &[u8],
+    start: usize,
+) -> impl Iterator<Item = (usize, u16, u16, usize)> + '_ {
     let mut pos = start;
     std::iter::from_fn(move || {
         if pos + BLOCK_HEADER_WORDS * 2 + 2 > data.len() {
