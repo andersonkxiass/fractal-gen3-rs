@@ -978,6 +978,9 @@ fn apply_edits(p: &mut Preset, args: &Value) -> Result<Vec<String>, String> {
             if bypassed { "bypassed" } else { "engaged" }
         ));
     }
+    if !each(args, "add_blocks")?.is_empty() {
+        log.extend(p.idle_blocks_warning().map_err(|e| e.to_string())?);
+    }
     Ok(log)
 }
 

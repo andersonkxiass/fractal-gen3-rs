@@ -421,6 +421,37 @@ impl Preset {
         Ok(())
     }
 
+    /// Grid blocks that are bypassed in all 8 scenes, in storage order. They
+    /// still cost CPU on the unit (a bypassed block keeps its DSP), so they
+    /// are the first thing to remove when a preset runs out of CPU, unless a
+    /// footswitch or controller engages them.
+    pub fn idle_blocks(&self) -> Result<Vec<String>, EditError> {
+        Ok(self
+            .records()?
+            .into_iter()
+            .filter(|r| r.effect_id != SYSTEM_RECORD_ID)
+            .filter(|r| {
+                let header = r.start + RECORD_LEAD_WORDS * 2;
+                (0..8).all(|i| u16_at(&self.body, header + (7 + i) * 2) != 0)
+            })
+            .map(|r| {
+                body::effect_name(r.effect_id).unwrap_or_else(|| format!("id {}", r.effect_id))
+            })
+            .collect())
+    }
+
+    /// A warning naming the idle blocks, for edits that add a block.
+    pub fn idle_blocks_warning(&self) -> Result<Option<String>, EditError> {
+        let idle = self.idle_blocks()?;
+        Ok((!idle.is_empty()).then(|| {
+            format!(
+                "WARNING: bypassed in all 8 scenes but still using CPU: {}. \
+                 If the unit shows \"CPU limited\", remove them (unless a footswitch engages them).",
+                idle.join(", ")
+            )
+        }))
+    }
+
     /// Copies every parameter of channel `from` to channel `to` of a block
     /// instance ("Drive 2"): type, knobs and the hidden ones a type change on
     /// the unit would load, as the editor's channel copy does.

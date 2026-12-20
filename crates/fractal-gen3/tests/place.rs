@@ -268,3 +268,16 @@ fn shunts_stay_numbered_in_grid_order() {
     assert_eq!(p.grid_cell(1, 3).unwrap(), (1024, 2));
     assert_eq!(p.grid_cell(1, 7).unwrap(), (1025, 2));
 }
+
+#[test]
+fn idle_blocks_are_the_ones_bypassed_in_every_scene() {
+    let mut p = preset();
+    assert!(p.idle_blocks().unwrap().is_empty());
+    assert!(p.idle_blocks_warning().unwrap().is_none());
+    for s in 1..=8 {
+        p.set_instance_scene_bypass("Comp", s, true).unwrap();
+    }
+    p.set_instance_scene_bypass("Drive", 1, true).unwrap(); // engaged elsewhere
+    assert_eq!(p.idle_blocks().unwrap(), vec!["Comp 1"]);
+    assert!(p.idle_blocks_warning().unwrap().unwrap().contains("Comp 1"));
+}

@@ -219,6 +219,9 @@ fn apply_edits(preset: &mut Preset, args: &[String]) -> Res<Vec<String>> {
             _ => return Err(format!("unknown option {flag}\n{USAGE}").into()),
         }
     }
+    if args.iter().any(|a| a == "--add-block") {
+        log.extend(preset.idle_blocks_warning()?);
+    }
     Ok(log)
 }
 
